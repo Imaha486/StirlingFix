@@ -14,6 +14,7 @@ void prof_common(void); void prof_exit(void);
 #define F_DBUF   8
 #define F_COAL   16
 #define F_TEXT   32
+#define F_PUMP   64
 #define F_ALWAYS 0x8000
 
 static HMODULE g_real, g_self, g_exe;
@@ -354,6 +355,33 @@ static BOOL WINAPI h_ExtTextOutA(HDC dc,int x,int y,UINT opt,const RECT *rc,LPCS
     return ExtTextOutW(dc,x,y,opt|ETO_GLYPH_INDEX,rc,(LPCWSTR)gl,k,dx?adv:0);
 }
 
+
+/* ------------------------------------------------------------ fix: PeekMessage(PM_NOREMOVE) -> PumpMessage() race
+   Stirling's replace/search loop does  if(PeekMessage(..,PM_NOREMOVE)) AfxGetApp()->PumpMessage();
+   PumpMessage() calls the blocking GetMessage().  If the message that was peeked is gone by then (the progress
+   dialog lives in another thread whose input queue is attached to ours), GetMessage() sleeps until some other
+   message arrives and the loop appears frozen.  Here the GetMessage() that directly follows a successful
+   non-removing peek never blocks: if nothing is there any more it returns a harmless WM_NULL. */
+static BOOL (WINAPI *o_PeekMessageA)(LPMSG,HWND,UINT,UINT,UINT);
+static BOOL (WINAPI *o_GetMessageA)(LPMSG,HWND,UINT,UINT);
+static int pump_peeked; static unsigned pump_saved;
+static BOOL WINAPI h_PeekMessageA(LPMSG m,HWND w,UINT a,UINT b,UINT fl){
+    BOOL r=o_PeekMessageA(m,w,a,b,fl);
+    if(GetCurrentThreadId()==g_mainTid) pump_peeked=(r && !(fl&PM_REMOVE));
+    return r;
+}
+static BOOL WINAPI h_GetMessageA(LPMSG m,HWND w,UINT a,UINT b){
+    if(m && pump_peeked && GetCurrentThreadId()==g_mainTid){
+        pump_peeked=0;
+        if(o_PeekMessageA(m,w,a,b,PM_REMOVE)) return m->message!=WM_QUIT;
+        for(int i=0;i<(int)sizeof *m;i++) ((BYTE*)m)[i]=0;      /* the peeked message vanished: do not block */
+        m->message=WM_NULL; pump_saved++;
+        OutputDebugStringA("StirlingFix: PumpFix avoided a blocking GetMessage\n");
+        return TRUE;
+    }
+    return o_GetMessageA(m,w,a,b);
+}
+
 /* ------------------------------------------------------------ bench */
 static LPSTR (WINAPI *o_GetCommandLineA)(void);
 static char g_cmd[1024], g_benchfile[MAX_PATH];
@@ -373,6 +401,8 @@ static HOOK g_hooks[]={
     {"USER32.dll","BeginPaint",h_BeginPaint,(void**)&o_BeginPaint,F_DBUF},
     {"USER32.dll","EndPaint",h_EndPaint,(void**)&o_EndPaint,F_DBUF},
     {"GDI32.dll","ExtTextOutA",h_ExtTextOutA,(void**)&o_ExtTextOutA,F_TEXT},
+    {"USER32.dll","PeekMessageA",h_PeekMessageA,(void**)&o_PeekMessageA,F_PUMP},
+    {"USER32.dll","GetMessageA",h_GetMessageA,(void**)&o_GetMessageA,F_PUMP},
     {"USER32.dll","UpdateWindow",h_UpdateWindow,(void**)&o_UpdateWindow,F_COAL},
     {"KERNEL32.dll","GetCommandLineA",h_GetCommandLineA,(void**)&o_GetCommandLineA,F_ALWAYS},
 };
@@ -532,6 +562,7 @@ static void init(void){
     if(ini_int("DoubleBuffer",DEF_DBUF)) cfg|=F_DBUF;
     if(ini_int("Coalesce",DEF_COAL)) cfg|=F_COAL;
     if(ini_int("Text",1)) cfg|=F_TEXT;
+    if(ini_int("PumpFix",1)) cfg|=F_PUMP;
     g_bench=ini_int("Bench",0);
     if(g_bench) bench_init();
     apply_cfg(cfg);
