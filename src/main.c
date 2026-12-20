@@ -399,18 +399,32 @@ static const BYTE p2n[]={0x89,0x8d,0xc8,0xfb,0xff,0xff,0xeb,0x59,0xe9,0x6b,0x00,
 static const BYTE p3o[]={0x8b,0x4d,0xf8,0x83,0xe9,0x01,0x89,0x4d,0xf8,0xeb,0xb9};
 static const BYTE p3n[]={0x83,0x6d,0xf8,0x01,0x72,0x05,0xeb,0xbc,0x90,0x90,0x90};                  /* sub [pos],1; jb ret0; jmp loop */
 static const CPATCH g_patches[]={ {0x41d476,14,p1o,p1n},{0x41d4da,14,p2o,p2n},{0x41d749,11,p3o,p3n} };
-static int search_fix(void){
-    BYTE *b=(BYTE*)g_exe; int i;
-    if((DWORD)(ULONG_PTR)b!=0x400000) return 0;
+
+/* fix: "copy as text" from the ASCII pane uses an uninitialised length (code patches, Stirling 1.31 only)
+   0x45FECB converts the selected bytes to text and returns the text length, which the copy routine (0x45C53F)
+   passes to GlobalAlloc()/memcpy().  Only the Shift-JIS, EUC/JIS and Unicode cases set the return value;
+   the ASCII case and the two table-filtered cases (jump-table entries 0, 4, 5) return whatever was left on
+   the stack.  A large value makes memcpy() run off the end of the string (or GlobalAlloc() fail and memcpy()
+   write to NULL) and Stirling crashes.
+   (1) set the return value to the input length on entry (those three cases emit exactly one character per byte);
+       the other cases overwrite it as before.
+   (2) the Unicode case treats a WideCharToMultiByte() result of exactly 1113 (the numeric value of
+       ERROR_NO_UNICODE_TRANSLATION) as an error and returns -1, which then crashes the same way.  Remove that test. */
+static const BYTE p4o[]={0x8b,0x45,0x08,0x89,0x45,0xdc,0x83,0x7d,0xdc,0x05,0x0f,0x87,0xe9,0x01,0x00,0x00,0x8b,0x4d,0xdc,0xff,0x24,0x8d,0xde,0x00,0x46,0x00};
+static const BYTE p4n[]={0x8b,0x45,0x10,0x89,0x45,0xf4,0x8b,0x4d,0x08,0x83,0xf9,0x05,0x0f,0x87,0xe7,0x01,0x00,0x00,0xff,0x24,0x8d,0xde,0x00,0x46,0x00,0x90};
+static const BYTE p5o[]={0x75,0x09};
+static const BYTE p5n[]={0xeb,0x09};
+static const CPATCH g_patches2[]={ {0x45fedc,26,p4o,p4n},{0x46000f,2,p5o,p5n} };
+
+static int apply_patches(const CPATCH *pt,int n){      /* all or nothing; only when every original byte matches */
+    BYTE *b=(BYTE*)g_exe; int i; DWORD o[8];
+    if((DWORD)(ULONG_PTR)b!=0x400000 || n>8) return 0;
     IMAGE_NT_HEADERS *nt=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
-    for(i=0;i<3;i++){ const CPATCH *p=&g_patches[i];
-        if(p->va+p->n > 0x400000+nt->OptionalHeader.SizeOfImage || !bytes_eq((void*)(ULONG_PTR)p->va,p->orig,p->n)) return 0; }   /* not Stirling 1.31: touch nothing */
-    DWORD o[3];
-    for(i=0;i<3;i++) if(!VirtualProtect((void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n,PAGE_EXECUTE_READWRITE,&o[i])){
-        while(i-->0) VirtualProtect((void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n,o[i],&o[i]); return 0; }       /* all or nothing */
-    for(i=0;i<3;i++){ const CPATCH *p=&g_patches[i]; BYTE *d=(BYTE*)(ULONG_PTR)p->va;
-        for(int k=0;k<p->n;k++) d[k]=p->repl[k]; }
-    for(i=0;i<3;i++){ VirtualProtect((void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n,o[i],&o[i]); FlushInstructionCache(GetCurrentProcess(),(void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n); }
+    for(i=0;i<n;i++) if(pt[i].va+pt[i].n > 0x400000+nt->OptionalHeader.SizeOfImage || !bytes_eq((void*)(ULONG_PTR)pt[i].va,pt[i].orig,pt[i].n)) return 0;
+    for(i=0;i<n;i++) if(!VirtualProtect((void*)(ULONG_PTR)pt[i].va,pt[i].n,PAGE_EXECUTE_READWRITE,&o[i])){
+        while(i-->0) VirtualProtect((void*)(ULONG_PTR)pt[i].va,pt[i].n,o[i],&o[i]); return 0; }
+    for(i=0;i<n;i++){ BYTE *d=(BYTE*)(ULONG_PTR)pt[i].va; for(int k=0;k<pt[i].n;k++) d[k]=pt[i].repl[k]; }
+    for(i=0;i<n;i++){ VirtualProtect((void*)(ULONG_PTR)pt[i].va,pt[i].n,o[i],&o[i]); FlushInstructionCache(GetCurrentProcess(),(void*)(ULONG_PTR)pt[i].va,pt[i].n); }
     return 1;
 }
 
@@ -595,7 +609,8 @@ static void init(void){
     if(ini_int("Coalesce",DEF_COAL)) cfg|=F_COAL;
     if(ini_int("Text",1)) cfg|=F_TEXT;
     if(ini_int("PumpFix",1)) cfg|=F_PUMP;
-    if(ini_int("SearchFix",1)) search_fix();
+    if(ini_int("SearchFix",1)) apply_patches(g_patches,3);
+    if(ini_int("CopyFix",1)) apply_patches(g_patches2,2);
     g_bench=ini_int("Bench",0);
     if(g_bench) bench_init();
     apply_cfg(cfg);
