@@ -382,6 +382,38 @@ static BOOL WINAPI h_GetMessageA(LPMSG m,HWND w,UINT a,UINT b){
     return o_GetMessageA(m,w,a,b);
 }
 
+
+/* ------------------------------------------------------------ fix: backward search never ends (code patches, Stirling 1.31 only)
+   (1) 0x41D2D5 backward pattern search.  When the search gets down to offset 0 and the first bytes of the file
+       match the beginning of the pattern but not all of it, the original code computes "step back by min(shift,pos)"
+       from the position *after* the partial match, lands on offset 0 again and repeats for ever
+       (its end test is "pos==0", but pos has already advanced by the number of matched bytes).
+       Patch: test "pos - matched == 0" instead, i.e. stop once offset 0 itself has been tried.
+   (2) 0x41D6BF backward "first byte that differs" search.  The position is decremented below 0 (wraps to
+       0xFFFFFFFF) and the unsigned "pos < limit" test never fires.  Patch: stop on the wrap. */
+typedef struct { DWORD va; int n; const BYTE *orig,*repl; } CPATCH;
+static const BYTE p1o[]={0x83,0xbd,0xf0,0xfb,0xff,0xff,0x00,0x75,0x05,0xe9,0xce,0x00,0x00,0x00};
+static const BYTE p1n[]={0x8b,0x85,0xf0,0xfb,0xff,0xff,0x2b,0x85,0xec,0xfb,0xff,0xff,0x74,0x5e};   /* mov eax,[pos]; sub eax,[matched]; je ret0 */
+static const BYTE p2o[]={0x8b,0x95,0xf0,0xfb,0xff,0xff,0x89,0x95,0xc8,0xfb,0xff,0xff,0xeb,0x53};
+static const BYTE p2n[]={0x89,0x8d,0xc8,0xfb,0xff,0xff,0xeb,0x59,0xe9,0x6b,0x00,0x00,0x00,0x90};   /* same clamp in 8 bytes + "jmp return-0" stub */
+static const BYTE p3o[]={0x8b,0x4d,0xf8,0x83,0xe9,0x01,0x89,0x4d,0xf8,0xeb,0xb9};
+static const BYTE p3n[]={0x83,0x6d,0xf8,0x01,0x72,0x05,0xeb,0xbc,0x90,0x90,0x90};                  /* sub [pos],1; jb ret0; jmp loop */
+static const CPATCH g_patches[]={ {0x41d476,14,p1o,p1n},{0x41d4da,14,p2o,p2n},{0x41d749,11,p3o,p3n} };
+static int search_fix(void){
+    BYTE *b=(BYTE*)g_exe; int i;
+    if((DWORD)(ULONG_PTR)b!=0x400000) return 0;
+    IMAGE_NT_HEADERS *nt=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
+    for(i=0;i<3;i++){ const CPATCH *p=&g_patches[i];
+        if(p->va+p->n > 0x400000+nt->OptionalHeader.SizeOfImage || !bytes_eq((void*)(ULONG_PTR)p->va,p->orig,p->n)) return 0; }   /* not Stirling 1.31: touch nothing */
+    DWORD o[3];
+    for(i=0;i<3;i++) if(!VirtualProtect((void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n,PAGE_EXECUTE_READWRITE,&o[i])){
+        while(i-->0) VirtualProtect((void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n,o[i],&o[i]); return 0; }       /* all or nothing */
+    for(i=0;i<3;i++){ const CPATCH *p=&g_patches[i]; BYTE *d=(BYTE*)(ULONG_PTR)p->va;
+        for(int k=0;k<p->n;k++) d[k]=p->repl[k]; }
+    for(i=0;i<3;i++){ VirtualProtect((void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n,o[i],&o[i]); FlushInstructionCache(GetCurrentProcess(),(void*)(ULONG_PTR)g_patches[i].va,g_patches[i].n); }
+    return 1;
+}
+
 /* ------------------------------------------------------------ bench */
 static LPSTR (WINAPI *o_GetCommandLineA)(void);
 static char g_cmd[1024], g_benchfile[MAX_PATH];
@@ -563,6 +595,7 @@ static void init(void){
     if(ini_int("Coalesce",DEF_COAL)) cfg|=F_COAL;
     if(ini_int("Text",1)) cfg|=F_TEXT;
     if(ini_int("PumpFix",1)) cfg|=F_PUMP;
+    if(ini_int("SearchFix",1)) search_fix();
     g_bench=ini_int("Bench",0);
     if(g_bench) bench_init();
     apply_cfg(cfg);
