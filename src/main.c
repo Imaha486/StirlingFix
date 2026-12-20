@@ -231,7 +231,7 @@ static int g_atlas=1;
             is composed from the atlas and sent to the window with a single BitBlt. */
 #define AT_COLS 128
 #define AT_ROWS 96
-typedef struct { LOGFONTA lf; int mode; UINT cp; WORD *tbl; WORD gDot,gMid; int cw,ch,tt; HDC adc; HBITMAP abmp,aold; int nslot; } FONTC;
+typedef struct { LOGFONTA lf; int mode; UINT cp; WORD *tbl,*tblU; WORD gDot,gMid; int cw,ch,tt; HDC adc; HBITMAP abmp,aold; int nslot; } FONTC;
 #define NFONTC 4
 static FONTC g_fc[NFONTC]; static int g_fcNext;
 static HDC g_lineDC; static HBITMAP g_lineBmp;
@@ -264,6 +264,8 @@ static FONTC *font_cache(HDC dc){
     else { CHARSETINFO ci; f->cp=(lf.lfCharSet!=DEFAULT_CHARSET && lf.lfCharSet!=ANSI_CHARSET && TranslateCharsetInfo((DWORD*)(ULONG_PTR)lf.lfCharSet,&ci,TCI_SRCCHARSET))?ci.ciACP:GetACP(); }
     if(!f->tbl){ f->tbl=(WORD*)VirtualAlloc(0,65536*sizeof(WORD),MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE); if(!f->tbl) return 0; }
     for(i=0;i<65536;i++) f->tbl[i]=G_UNKNOWN;
+    if(!f->tblU) f->tblU=(WORD*)VirtualAlloc(0,65536*sizeof(WORD),MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(f->tblU) for(i=0;i<65536;i++) f->tblU[i]=G_UNKNOWN;
     CPINFO cpi; if(!GetCPInfo(f->cp,&cpi) || cpi.MaxCharSize>2) return f;
     TEXTMETRICA tm; if(!GetTextMetricsA(dc,&tm)) return f;
     f->cw=tm.tmAveCharWidth; f->ch=tm.tmHeight; f->tt=0;
@@ -304,6 +306,19 @@ static WORD atlas_add(FONTC *f,HDC dc,LPCSTR p,int len){
     SelectObject(f->adc,of);
     return (WORD)slot;
 }
+/* send the first w pixels of the composed monochrome line to the device */
+static void line_blit(HDC dc,FONTC *f,int x,int y,UINT opt,const RECT *rc,int w){
+    if((opt&ETO_OPAQUE) && rc) o_ExtTextOutA(dc,0,0,ETO_OPAQUE,rc,"",0,0);
+    int l=x,t=y,r=x+w,bt=y+f->ch;
+    if((opt&ETO_CLIPPED) && rc){ if(l<rc->left) l=rc->left; if(t<rc->top) t=rc->top; if(r>rc->right) r=rc->right; if(bt>rc->bottom) bt=rc->bottom; }
+    if(r<=l || bt<=t) return;
+    if(GetBkMode(dc)==OPAQUE) BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCCOPY);          /* 0 bits -> text colour, 1 bits -> background colour */
+    else { COLORREF tc=SetTextColor(dc,0), bc=SetBkColor(dc,0xFFFFFF);
+        BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCAND);
+        SetTextColor(dc,tc); SetBkColor(dc,0);
+        BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCPAINT);
+        SetBkColor(dc,bc); }
+}
 static BOOL WINAPI h_ExtTextOutA(HDC dc,int x,int y,UINT opt,const RECT *rc,LPCSTR str,UINT n,const INT *dx){
     UINT i,k;
     if(!str || !n || n>120 || (opt&(ETO_GLYPH_INDEX|ETO_PDY)) || GetCurrentThreadId()!=g_mainTid) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);
@@ -326,16 +341,7 @@ static BOOL WINAPI h_ExtTextOutA(HDC dc,int x,int y,UINT opt,const RECT *rc,LPCS
         if(w<=0 || w>LINE_W) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);
         PatBlt(g_lineDC,0,0,w,f->ch,WHITENESS);
         for(k=0;k<(UINT)cnt;k++) if(xo[k]>=0) BitBlt(g_lineDC,xo[k],0,wd[k],f->ch,f->adc,(sl[k]%AT_COLS)*2*f->cw,(sl[k]/AT_COLS)*f->ch,SRCCOPY);
-        if((opt&ETO_OPAQUE) && rc) o_ExtTextOutA(dc,0,0,ETO_OPAQUE,rc,"",0,0);
-        int l=x,t=y,r=x+w,bt=y+f->ch;
-        if((opt&ETO_CLIPPED) && rc){ if(l<rc->left) l=rc->left; if(t<rc->top) t=rc->top; if(r>rc->right) r=rc->right; if(bt>rc->bottom) bt=rc->bottom; }
-        if(r<=l || bt<=t) return TRUE;
-        if(GetBkMode(dc)==OPAQUE) BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCCOPY);          /* 0 bits -> text colour, 1 bits -> background colour */
-        else { COLORREF tc=SetTextColor(dc,0), bc=SetBkColor(dc,0xFFFFFF);
-            BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCAND);
-            SetTextColor(dc,tc); SetBkColor(dc,0);
-            BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCPAINT);
-            SetBkColor(dc,bc); }
+        line_blit(dc,f,x,y,opt,rc,w);
         return TRUE;
     }
     /* mode 1 */
@@ -425,6 +431,271 @@ static int apply_patches(const CPATCH *pt,int n){      /* all or nothing; only w
         while(i-->0) VirtualProtect((void*)(ULONG_PTR)pt[i].va,pt[i].n,o[i],&o[i]); return 0; }
     for(i=0;i<n;i++){ BYTE *d=(BYTE*)(ULONG_PTR)pt[i].va; for(int k=0;k<pt[i].n;k++) d[k]=pt[i].repl[k]; }
     for(i=0;i<n;i++){ VirtualProtect((void*)(ULONG_PTR)pt[i].va,pt[i].n,o[i],&o[i]); FlushInstructionCache(GetCurrentProcess(),(void*)(ULONG_PTR)pt[i].va,pt[i].n); }
+    return 1;
+}
+
+
+/* ============================================================ UTF-8 character set (replaces Stirling's "EBCDIC", mode 4)
+   Stirling keeps everything that depends on the character set in per-mode routines, so mode 4 is re-pointed:
+     - ASCII pane line drawing : function pointer written at 0x45B2CE (view+0x344)        -> u8_draw
+     - bytes -> text (copy etc.): jump table entry 4 of 0x45FECB (table at 0x4600DE)        -> u8_copy_case
+     - text -> bytes (search)  : jump table entry 4 of 0x4600F6 (table at 0x460269)        -> u8_search_case
+     - typed character -> bytes: jump table entry 4 of 0x445EF5 (table at 0x446155)        -> u8_input_case
+     - print / text dump       : their EBCDIC filter call is replaced by an ASCII-only filter (0x444655, 0x45E841)
+     - the name "EBCDIC" in the resources (menus, dialogs, string table) is overwritten with "UTF-8" */
+#define THISCALL __attribute__((thiscall))
+typedef int  (THISCALL *RD_NEXT)(void *rd,BYTE *out);          /* 0x41BBB8  sequential reader: 0 at end of data */
+typedef HDC  (THISCALL *CDC_HDC)(void *cdc);                     /* 0x405110 */
+typedef void (THISCALL *CSTR_ADDCH)(void *cstr,char c);          /* 0x47CA2B  CString::operator+=(char) */
+typedef void (THISCALL *DRAW_FN)(void *view,void *cdc,void *rd,int first,int end,char *buf,int *dx);
+void u8_copy_case(void); void u8_search_case(void); void u8_input_case(void);
+
+/* decode one UTF-8 sequence; returns its length (1..4) or 0 when p[0..n) does not start with a valid one */
+static int u8_dec(const BYTE *p,int n,unsigned *cp){
+    unsigned c=p[0];
+    if(c<0x80){ *cp=c; return 1; }
+    int len; unsigned min;
+    if(c>=0xC2 && c<=0xDF){ len=2; min=0x80; c&=0x1F; }
+    else if(c>=0xE0 && c<=0xEF){ len=3; min=0x800; c&=0x0F; }
+    else if(c>=0xF0 && c<=0xF4){ len=4; min=0x10000; c&=0x07; }
+    else return 0;
+    if(n<len) return 0;
+    for(int i=1;i<len;i++){ if((p[i]&0xC0)!=0x80) return 0; c=(c<<6)|(p[i]&0x3F); }
+    if(c<min || c>0x10FFFF || (c>=0xD800 && c<=0xDFFF)) return 0;
+    *cp=c; return len;
+}
+static int u8_enc(unsigned c,BYTE *o){
+    if(c<0x80){ o[0]=(BYTE)c; return 1; }
+    if(c<0x800){ o[0]=0xC0|(c>>6); o[1]=0x80|(c&0x3F); return 2; }
+    if(c<0x10000){ o[0]=0xE0|(c>>12); o[1]=0x80|((c>>6)&0x3F); o[2]=0x80|(c&0x3F); return 3; }
+    o[0]=0xF0|(c>>18); o[1]=0x80|((c>>12)&0x3F); o[2]=0x80|((c>>6)&0x3F); o[3]=0x80|(c&0x3F); return 4;
+}
+#define U_WIDE 0x8000
+/* atlas slot for a BMP character (bit 15 = glyph is two cells wide) */
+static WORD atlas_addW(FONTC *f,HDC dc,WCHAR wc){
+    if(f->nslot>=AT_COLS*AT_ROWS) return G_MISSING;
+    int slot=f->nslot++, sx=(slot%AT_COLS)*2*f->cw, sy=(slot/AT_COLS)*f->ch;
+    RECT r={sx,sy,sx+2*f->cw,sy+f->ch};
+    HFONT hf=(HFONT)GetCurrentObject(dc,OBJ_FONT), of=(HFONT)SelectObject(f->adc,hf);
+    SetTextColor(f->adc,0); SetBkColor(f->adc,0xFFFFFF); SetBkMode(f->adc,OPAQUE);
+    int done=0,wpx=0; INT cwid=0;
+    if(f->tt){ WORD g=glyph_of(f->adc,wc); if(g==G_MISSING){ g=f->gMid; wc=0x30FB; }
+        done=ExtTextOutW(f->adc,sx,sy,ETO_OPAQUE|ETO_CLIPPED|ETO_GLYPH_INDEX,&r,(LPCWSTR)&g,1,0); }
+    if(!done) ExtTextOutW(f->adc,sx,sy,ETO_OPAQUE|ETO_CLIPPED,&r,&wc,1,0);
+    if(GetCharWidth32W(f->adc,wc,wc,&cwid)) wpx=cwid;
+    else { SIZE z; if(GetTextExtentPoint32W(f->adc,&wc,1,&z)) wpx=z.cx; }
+    SelectObject(f->adc,of);
+    return (WORD)(slot | (wpx>f->cw+f->cw/2 ? U_WIDE : 0));
+}
+static int u8_lineN;                 /* bytes per line of the draw in progress */
+/* draw one ASCII-pane line.  b[0..m) are this line's bytes, la[0..nla) the bytes that follow it,
+   skip = leading bytes that belong to a character started on the previous line.  Returns the skip for the next line. */
+static int u8_line(HDC dc,FONTC *f,int x,int y,const BYTE *b,int m,const BYTE *la,int nla,int skip,const int *dx){
+    static BYTE t[256+4]; int i,k,cnt=0,next=0;      /* main thread only, never re-entered */
+    static int xoff[257]; static WORD sl[256]; static int xo[256],wd[256]; static WCHAR ws[256]; static INT wdx[256];
+    for(i=0;i<m;i++) t[i]=b[i];
+    for(k=0;k<nla && k<3;k++) t[m+k]=la[k];
+    int avail=m+k;
+    xoff[0]=0; for(i=0;i<m;i++) xoff[i+1]=xoff[i]+(dx?dx[i]:(f?f->cw:8));
+    int atlas=(f && f->mode==3 && f->tblU);
+    for(i=skip<m?skip:m;i<m;){
+        unsigned cp; int len=u8_dec(t+i,avail-i,&cp);
+        if(len==0 || cp<0x20 || cp==0x7F){ cp='.'; len=1; }
+        WCHAR wc=cp>0xFFFF?0x3013:(WCHAR)cp;                    /* outside the BMP: geta mark */
+        if(atlas){
+            WORD g;
+            if(cp<0x80){ g=f->tbl[cp]; if(g==G_UNKNOWN){ char ch=(char)cp; g=atlas_add(f,dc,&ch,1); if(g!=G_MISSING) f->tbl[cp]=g; } wd[cnt]=f->cw; }
+            else { g=f->tblU[wc]; if(g==G_UNKNOWN){ g=atlas_addW(f,dc,wc); if(g!=G_MISSING) f->tblU[wc]=g; } wd[cnt]=(g&U_WIDE)?2*f->cw:f->cw; g&=~U_WIDE; }
+            if(g==G_MISSING){ atlas=0; i=skip<m?skip:m; cnt=0; continue; }      /* atlas full: redo this line through GDI */
+            sl[cnt]=g; xo[cnt]=xoff[i];
+        }
+        ws[cnt]=wc; wdx[cnt]=xoff[(i+len<m)?i+len:m]-xoff[i];
+        cnt++;
+        if(i+len>m) next=i+len-m;
+        i+=len;
+    }
+    int w=xoff[m];
+    if(atlas){
+        if(cnt && xo[cnt-1]+wd[cnt-1]>w) w=xo[cnt-1]+wd[cnt-1];
+        if(w>0 && w<=LINE_W){
+            PatBlt(g_lineDC,0,0,w,f->ch,WHITENESS);
+            for(k=0;k<cnt;k++) BitBlt(g_lineDC,xo[k],0,wd[k],f->ch,f->adc,(sl[k]%AT_COLS)*2*f->cw,(sl[k]/AT_COLS)*f->ch,SRCCOPY);
+            line_blit(dc,f,x,y,0,0,w);
+            return next;
+        }
+    }
+    /* no atlas (antialiased font): blank the line with spaces, then place the characters with explicit advances */
+    { static char sp[256]; for(i=0;i<m;i++) sp[i]=' '; if(m) o_ExtTextOutA(dc,x,y,0,0,sp,m,dx); }
+    int first=skip<m?skip:m;
+    if(cnt) ExtTextOutW(dc,x+xoff[first],y,0,0,ws,cnt,wdx);
+    return next;
+}
+static void THISCALL u8_draw(void *view,void *cdc,void *rd,int first,int end,char *buf,int *dx){
+    BYTE *v=(BYTE*)view;
+    int N=*(int*)(*(BYTE**)(v+0x248)+0xa0);
+    if(N<1 || N>256 || !rd){ ((DRAW_FN)0x442551)(view,cdc,rd,first,end,buf,dx); return; }
+    HDC dc=((CDC_HDC)0x405110)(cdc);
+    int lineH=*(int*)(v+0xac), top=*(int*)(v+0xf4), x=*(int*)(v+0xf0);
+    FONTC *f=g_atlas?font_cache(dc):0;
+    static BYTE A[256],B[256]; BYTE *cur=A,*nxt=B,la[3]; int m=0,nm=0,k,skip=0,line;
+    RD_NEXT rdnext=(RD_NEXT)0x41bbb8;
+    u8_lineN=N;
+    while(m<N && rdnext(rd,&cur[m])) m++;
+    /* bytes at the very start that continue a character from the line above (not visible to this call) stay blank */
+    while(skip<3 && skip<m && (cur[skip]&0xC0)==0x80) skip++;
+    for(line=first;line<end && m>0;line++){
+        int nla=0; nm=0;
+        if(m==N){
+            if(line+1<end){ nm=0; while(nm<N && rdnext(rd,&nxt[nm])) nm++; for(k=0;k<3 && k<nm;k++) la[nla++]=nxt[k]; }
+            else { for(k=0;k<3 && rdnext(rd,&la[k]);k++) nla++; }               /* peek past the last line */
+        }
+        skip=u8_line(dc,f,x,top+line*lineH,cur,m,la,nla,skip,dx);
+        if(m<N) break;
+        { BYTE *t=cur; cur=nxt; nxt=t; } m=nm;
+    }
+}
+/* bytes -> text for copy / info display: result is ANSI (code page 932 on Japanese Windows) appended to a CString */
+int __cdecl u8_copy_c(const BYTE *p,int n,void *cstr){
+    CSTR_ADDCH add=(CSTR_ADDCH)0x47ca2b; int out=0,i;
+    for(i=0;i<n;){
+        unsigned cp; int len=u8_dec(p+i,n-i,&cp); char mb[8]; int k,nmb=0;
+        if(len==0 || cp<0x20 || cp==0x7F){ mb[0]='.'; nmb=1; len=len?len:1; }
+        else if(cp<0x80){ mb[0]=(char)cp; nmb=1; }
+        else { WCHAR w[2]; int nw=1; if(cp>0xFFFF){ cp-=0x10000; w[0]=0xD800|(cp>>10); w[1]=0xDC00|(cp&0x3FF); nw=2; } else w[0]=(WCHAR)cp;
+            nmb=WideCharToMultiByte(CP_ACP,0,w,nw,mb,sizeof mb,0,0); if(nmb<=0){ mb[0]='?'; nmb=1; } }
+        for(k=0;k<nmb;k++){ add(cstr,mb[k]); out++; }
+        i+=len;
+    }
+    return out;
+}
+/* text (ANSI) -> bytes for search / replace */
+int __cdecl u8_search_c(const char *src,int n,BYTE *dst,int max){
+    static WCHAR w[4096]; if(n<=0 || max<=0) return 0;
+    int nw=MultiByteToWideChar(CP_ACP,0,src,n,w,4096); if(nw<=0) return 0;
+    int r=WideCharToMultiByte(CP_UTF8,0,w,nw,(char*)dst,max,0,0);
+    while(r<=0 && nw>0){ nw--; r=WideCharToMultiByte(CP_UTF8,0,w,nw,(char*)dst,max,0,0); }     /* does not fit: drop characters from the end */
+    return r>0?r:0;
+}
+/* typed character -> bytes.  *pc is the character as Stirling collected it (0..0xFF, or lead<<8|trail).
+   The caller can store at most two bytes; *out receives them (count 2: first<<8|second, count 1: the byte). */
+int __cdecl u8_input_c(const DWORD *pc,DWORD *out){
+    DWORD c=*pc; char mb[2]; int nmb; WCHAR w[2]; BYTE u[8];
+    if((c>>24)==0x7F){ *out=c&0xFFFF; return 2; }          /* two raw bytes from u8_inputchar: first<<8|second */
+    if((c>>24)==0x7E){ *out=c&0xFF; return 1; }            /* one raw byte from u8_inputchar */
+    if(c<0x80){ *out=c; return 1; }
+    if(c<0x100){ mb[0]=(char)c; nmb=1; } else { mb[0]=(char)(c>>8); mb[1]=(char)c; nmb=2; }
+    if(MultiByteToWideChar(CP_ACP,0,mb,nmb,w,2)==1){ int n=u8_enc(w[0],u);
+        if(n==1){ *out=u[0]; return 1; }
+        if(n==2){ *out=((DWORD)u[0]<<8)|u[1]; return 2; } }
+    MessageBeep(0); *out='?'; return 1;          /* not convertible (3-byte and longer characters are split up by u8_inputchar before they get here) */
+}
+static int __cdecl u8_ascii_filter(BYTE *p){ return *p>=0x20 && *p<0x7F; }
+
+
+/* typed characters that need three or four UTF-8 bytes.
+   Stirling's character input (0x445BAC) carries at most two bytes per call, so the character is fed to it in
+   pieces: the original routine is called once per piece with a marker value that u8_input_c turns back into raw bytes. */
+typedef void (THISCALL *INPUT_FN)(void *view,UINT ch,UINT rep,UINT flags);
+typedef void*(THISCALL *GETDOC_FN)(void *view);
+static BYTE g_inTramp[16];
+static void THISCALL u8_inputchar(void *view,UINT ch,UINT rep,UINT flags){
+    INPUT_FN orig=(INPUT_FN)(void*)g_inTramp;
+    if(ch>=0x80 && ch<0x10000 && *(int*)((BYTE*)view+0x11c)!=0){
+        void *doc=((GETDOC_FN)0x405c80)(view);
+        if(doc && *(int*)((BYTE*)doc+0x744)==4){
+            char mb[2]; int nmb; WCHAR w[2]; BYTE u[8];
+            if(ch<0x100){ mb[0]=(char)ch; nmb=1; } else { mb[0]=(char)(ch>>8); mb[1]=(char)ch; nmb=2; }
+            if(MultiByteToWideChar(CP_ACP,MB_ERR_INVALID_CHARS,mb,nmb,w,2)==1){
+                int n=u8_enc(w[0],u);
+                if(n==2){ orig(view,0x7F000000|((UINT)u[0]<<8)|u[1],rep,flags); return; }
+                if(n==3){ orig(view,0x7F000000|((UINT)u[0]<<8)|u[1],rep,flags); orig(view,0x7E000000|u[2],rep,flags); return; }
+            }
+        }
+    }
+    orig(view,ch,rep,flags);
+}
+
+/* text dump: one line of the character column (replaces 0x45E7F1 for mode 4).
+   Reads up to n bytes and writes exactly one output byte per input byte (ANSI text, padded with spaces) so the
+   columns stay aligned.  A character that straddles two lines is written on the line that holds at least two of
+   its bytes, so a full-width character always has the two columns it needs. */
+typedef int (THISCALL *DUMP_FN)(void *self,void *rd,char *buf,int n);
+static int THISCALL u8_dump(void *self,void *rd,char *buf,int n){
+    static DWORD *lastRd; static DWORD lastSt[4]; static BYTE tail[3]; static int ntail;
+    static BYTE t[3+256+3];
+    DWORD *r=(DWORD*)rd; RD_NEXT rdnext=(RD_NEXT)0x41bbb8;
+    if(n<1 || n>256 || !rd) return ((DUMP_FN)0x45e7f1)(self,rd,buf,n);
+    int pre=0,m=0,nla=0,i,k,eof=0;
+    if(r==lastRd && r[0]==lastSt[0] && r[1]==lastSt[1] && r[2]==lastSt[2] && r[3]==lastSt[3]){ pre=ntail; for(i=0;i<pre;i++) t[i]=tail[i]; }
+    while(m<n){ if(!rdnext(rd,&t[pre+m])){ eof=1; break; } m++; }
+    if(m==n){ DWORD sv[4]; for(i=0;i<4;i++) sv[i]=r[i];                       /* look ahead without consuming */
+        while(nla<3 && rdnext(rd,&t[pre+m+nla])) nla++;
+        for(i=0;i<4;i++) r[i]=sv[i]; }
+    int total=pre+m+nla, pos=pre, lead=0;
+    /* a character begun on the previous line? */
+    if(pre){ unsigned cp; for(k=0;k<pre;k++){ int len=u8_dec(t+k,total-k,&cp);
+            if(len>pre-k){ int h=pre-k;                                         /* h bytes above, len-h bytes here */
+                char mb[4]; WCHAR w=(WCHAR)(cp>0xFFFF?0x3013:cp); int nmb=WideCharToMultiByte(CP_ACP,0,&w,1,mb,4,0,0); if(nmb<1||nmb>2){ mb[0]='.'; nmb=1; }
+                int cells=len-h; if(cells>m) cells=m;
+                if(h==1 && len>=3 && nmb<=cells){ for(i=0;i<nmb;i++) buf[i]=mb[i]; for(;i<cells;i++) buf[i]=' '; }
+                else for(i=0;i<cells;i++) buf[i]=' ';
+                lead=cells; break; }
+            if(len>0) k+=len-1; } }
+    else { while(lead<3 && lead<m && (t[lead]&0xC0)==0x80){ buf[lead]=' '; lead++; } }          /* previous line unknown */
+    for(i=lead;i<m;){
+        unsigned cp; int len=u8_dec(t+pos+i,total-pos-i,&cp); char mb[4]; int nmb=1;
+        if(len==0 || cp<0x20 || cp==0x7F){ mb[0]='.'; len=1; }
+        else if(cp<0x80) mb[0]=(char)cp;
+        else { WCHAR w=(WCHAR)(cp>0xFFFF?0x3013:cp); nmb=WideCharToMultiByte(CP_ACP,0,&w,1,mb,4,0,0); if(nmb<1||nmb>2){ mb[0]='?'; nmb=1; } }
+        int cells=len; if(i+len>m) cells=m-i;                                   /* straddles into the next line */
+        if(cells<len && !(cells>=2 || (len==2 && nmb==1))){ for(k=0;k<cells;k++) buf[i+k]=' '; }     /* shown on the next line */
+        else { if(nmb>cells){ mb[0]='.'; nmb=1; } for(k=0;k<nmb;k++) buf[i+k]=mb[k]; for(;k<cells;k++) buf[i+k]=' '; }
+        i+=cells;
+    }
+    if(eof && m>0) buf[m+1]=0;                                                  /* as the original does */
+    lastRd=r; for(i=0;i<4;i++) lastSt[i]=r[i];
+    ntail=m<3?m:3; for(i=0;i<ntail;i++) tail[i]=t[pre+m-ntail+i];
+    return m+1;
+}
+
+static const BYTE u8o_draw[]={0xc7,0x81,0x44,0x03,0x00,0x00,0x51,0x25,0x44,0x00};
+static const BYTE u8o_call1[]={0xe8,0x46,0xcb,0xfc,0xff};
+static const BYTE u8o_call2[]={0xe8,0x5a,0x29,0xfb,0xff};
+static const BYTE u8o_t1[]={0x45,0x00,0x46,0x00};
+static const BYTE u8o_t2[]={0xaa,0x01,0x46,0x00};
+static const BYTE u8o_t3[]={0x35,0x60,0x44,0x00};
+static const BYTE u8o_in[]={0x55,0x8b,0xec,0x83,0xec,0x3c};
+static const BYTE u8o_dump[]={0xc7,0x45,0x8c,0xf1,0xe7,0x45,0x00};
+static void put32(BYTE *d,DWORD v){ d[0]=(BYTE)v; d[1]=(BYTE)(v>>8); d[2]=(BYTE)(v>>16); d[3]=(BYTE)(v>>24); }
+static int utf8_install(void){
+    static BYTE r_draw[10],r_c1[5],r_c2[5],r_t1[4],r_t2[4],r_t3[4],r_in[6],r_dump[7];
+    int i; for(i=0;i<6;i++) r_draw[i]=u8o_draw[i];
+    put32(r_draw+6,(DWORD)(ULONG_PTR)u8_draw);
+    r_c1[0]=0xe8; put32(r_c1+1,(DWORD)(ULONG_PTR)u8_ascii_filter-(0x444655+5));
+    r_c2[0]=0xe8; put32(r_c2+1,(DWORD)(ULONG_PTR)u8_ascii_filter-(0x45e841+5));
+    put32(r_t1,(DWORD)(ULONG_PTR)u8_copy_case); put32(r_t2,(DWORD)(ULONG_PTR)u8_search_case); put32(r_t3,(DWORD)(ULONG_PTR)u8_input_case);
+    /* trampoline = the six bytes overwritten at 0x445BAC + jmp back */
+    { DWORD o; for(i=0;i<6;i++) g_inTramp[i]=u8o_in[i]; g_inTramp[6]=0xe9; put32(g_inTramp+7,0x445bb2-((DWORD)(ULONG_PTR)g_inTramp+11));
+      if(!VirtualProtect(g_inTramp,sizeof g_inTramp,PAGE_EXECUTE_READWRITE,&o)) return 0; }
+    r_in[0]=0xe9; put32(r_in+1,(DWORD)(ULONG_PTR)u8_inputchar-(0x445bac+5)); r_in[5]=0x90;
+    r_dump[0]=0xc7; r_dump[1]=0x45; r_dump[2]=0x8c; put32(r_dump+3,(DWORD)(ULONG_PTR)u8_dump);
+    CPATCH pt[8]={ {0x445bac,6,u8o_in,r_in},{0x45d510,7,u8o_dump,r_dump},{0x45b2ce,10,u8o_draw,r_draw},{0x444655,5,u8o_call1,r_c1},{0x45e841,5,u8o_call2,r_c2},
+                   {0x4600ee,4,u8o_t1,r_t1},{0x460279,4,u8o_t2,r_t2},{0x446165,4,u8o_t3,r_t3} };
+    if(!apply_patches(pt,8)) return 0;
+    /* rename "EBCDIC" in the resources */
+    BYTE *b=(BYTE*)g_exe; IMAGE_NT_HEADERS *nt=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
+    IMAGE_SECTION_HEADER *sh=IMAGE_FIRST_SECTION(nt);
+    for(i=0;i<nt->FileHeader.NumberOfSections;i++,sh++) if(bytes_eq(sh->Name,".rsrc",6)){
+        BYTE *p=b+sh->VirtualAddress; DWORD n=sh->Misc.VirtualSize,o,j;
+        static const BYTE wo[]={'E',0,'B',0,'C',0,'D',0,'I',0,'C',0}, wn[]={'U',0,'T',0,'F',0,'-',0,'8',0,' ',0};
+        static const BYTE ao[]={'E','B','C','D','I','C',0}, an[]={'U','T','F','-','8',0,0};
+        if(n<16 || !VirtualProtect(p,n,PAGE_READWRITE,&o)) break;
+        for(j=0;j+12<=n;j++){
+            if(bytes_eq(p+j,wo,12)){ for(int k=0;k<12;k++) p[j+k]=wn[k]; j+=11; }
+            else if(bytes_eq(p+j,ao,7)){ for(int k=0;k<7;k++) p[j+k]=an[k]; j+=6; }
+        }
+        VirtualProtect(p,n,o,&o);
+    }
     return 1;
 }
 
@@ -611,6 +882,7 @@ static void init(void){
     if(ini_int("PumpFix",1)) cfg|=F_PUMP;
     if(ini_int("SearchFix",1)) apply_patches(g_patches,3);
     if(ini_int("CopyFix",1)) apply_patches(g_patches2,2);
+    if(ini_int("Utf8",1)) utf8_install();
     g_bench=ini_int("Bench",0);
     if(g_bench) bench_init();
     apply_cfg(cfg);
