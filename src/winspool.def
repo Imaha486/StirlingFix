@@ -1,0 +1,600 @@
+LIBRARY "winspool.drv"
+EXPORTS
+ADVANCEDSETUPDIALOG = xp_0 @2000
+AbortPrinter = xp_1 @2001
+AddFormA = xp_2 @2002
+AddFormW = xp_3 @2003
+AddJobA = xp_4 @2004
+AddJobW = xp_5 @2005
+AddMonitorA = xp_6 @2006
+AddMonitorW = xp_7 @2007
+AddPortA = xp_8 @2008
+AddPortExA = xp_9 @2009
+AddPortExW = xp_10 @2010
+AddPortW = xp_11 @2011
+AddPrintProcessorA = xp_12 @2012
+AddPrintProcessorW = xp_13 @2013
+AddPrintProvidorA = xp_14 @2014
+AddPrintProvidorW = xp_15 @2015
+AddPrinterA = xp_16 @2016
+AddPrinterConnection2A = xp_17 @2017
+AddPrinterConnection2W = xp_18 @2018
+AddPrinterConnectionA = xp_19 @2019
+AddPrinterConnectionW = xp_20 @2020
+AddPrinterDriverA = xp_21 @2021
+AddPrinterDriverExA = xp_22 @2022
+AddPrinterDriverExW = xp_23 @2023
+AddPrinterDriverW = xp_24 @2024
+AddPrinterW = xp_25 @2025
+AdvancedDocumentPropertiesA = xp_26 @2026
+AdvancedDocumentPropertiesW = xp_27 @2027
+AdvancedSetupDialog = xp_28 @2028
+ClosePrinter = xp_29 @2029
+CloseSpoolFileHandle = xp_30 @2030
+CommitSpoolData = xp_31 @2031
+ConfigurePortA = xp_32 @2032
+ConfigurePortW = xp_33 @2033
+ConnectToPrinterDlg = xp_34 @2034
+ConvertAnsiDevModeToUnicodeDevmode = xp_35 @2035
+ConvertUnicodeDevModeToAnsiDevmode = xp_36 @2036
+CorePrinterDriverInstalledA = xp_37 @2037
+CorePrinterDriverInstalledW = xp_38 @2038
+CreatePrintAsyncNotifyChannel = xp_39 @2039
+CreatePrinterIC = xp_40 @2040
+DEVICECAPABILITIES = xp_41 @2041
+DEVICEMODE = xp_42 @2042
+DeleteFormA = xp_43 @2043
+DeleteFormW = xp_44 @2044
+DeleteJobNamedProperty = xp_45 @2045
+DeleteMonitorA = xp_46 @2046
+DeleteMonitorW = xp_47 @2047
+DeletePortA = xp_48 @2048
+DeletePortW = xp_49 @2049
+DeletePrintProcessorA = xp_50 @2050
+DeletePrintProcessorW = xp_51 @2051
+DeletePrintProvidorA = xp_52 @2052
+DeletePrintProvidorW = xp_53 @2053
+DeletePrinter = xp_54 @2054
+DeletePrinterConnectionA = xp_55 @2055
+DeletePrinterConnectionW = xp_56 @2056
+DeletePrinterDataA = xp_57 @2057
+DeletePrinterDataExA = xp_58 @2058
+DeletePrinterDataExW = xp_59 @2059
+DeletePrinterDataW = xp_60 @2060
+DeletePrinterDriverA = xp_61 @2061
+DeletePrinterDriverExA = xp_62 @2062
+DeletePrinterDriverExW = xp_63 @2063
+DeletePrinterDriverPackageA = xp_64 @2064
+DeletePrinterDriverPackageW = xp_65 @2065
+DeletePrinterDriverW = xp_66 @2066
+DeletePrinterIC = xp_67 @2067
+DeletePrinterKeyA = xp_68 @2068
+DeletePrinterKeyW = xp_69 @2069
+DevQueryPrint = xp_70 @2070
+DevQueryPrintEx = xp_71 @2071
+DeviceCapabilities = xp_72 @2072
+DeviceCapabilitiesA = xp_73 @2073
+DeviceCapabilitiesW = xp_74 @2074
+DeviceMode = xp_75 @2075
+DevicePropertySheets = xp_76 @2076
+DocumentEvent = xp_77 @2077
+DocumentPropertiesA = xp_78 @2078
+DocumentPropertiesW = xp_79 @2079
+DocumentPropertySheets = xp_80 @2080
+EXTDEVICEMODE = xp_81 @2081
+EndDocPrinter = xp_82 @2082
+EndPagePrinter = xp_83 @2083
+EnumFormsA = xp_84 @2084
+EnumFormsW = xp_85 @2085
+EnumJobNamedProperties = xp_86 @2086
+EnumJobsA = xp_87 @2087
+EnumJobsW = xp_88 @2088
+EnumMonitorsA = xp_89 @2089
+EnumMonitorsW = xp_90 @2090
+EnumPortsA = xp_91 @2091
+EnumPortsW = xp_92 @2092
+EnumPrintProcessorDatatypesA = xp_93 @2093
+EnumPrintProcessorDatatypesW = xp_94 @2094
+EnumPrintProcessorsA = xp_95 @2095
+EnumPrintProcessorsW = xp_96 @2096
+EnumPrinterDataA = xp_97 @2097
+EnumPrinterDataExA = xp_98 @2098
+EnumPrinterDataExW = xp_99 @2099
+EnumPrinterDataW = xp_100 @2100
+EnumPrinterDriversA = xp_101 @2101
+EnumPrinterDriversW = xp_102 @2102
+EnumPrinterKeyA = xp_103 @2103
+EnumPrinterKeyW = xp_104 @2104
+EnumPrintersA = xp_105 @2105
+EnumPrintersW = xp_106 @2106
+ExtDeviceMode = xp_107 @2107
+FindClosePrinterChangeNotification = xp_108 @2108
+FindFirstPrinterChangeNotification = xp_109 @2109
+FindNextPrinterChangeNotification = xp_110 @2110
+FlushPrinter = xp_111 @2111
+FreePrintNamedPropertyArray = xp_112 @2112
+FreePrintPropertyValue = xp_113 @2113
+FreePrinterNotifyInfo = xp_114 @2114
+GetCorePrinterDriversA = xp_115 @2115
+GetCorePrinterDriversW = xp_116 @2116
+GetDefaultPrinterA = xp_117 @2117
+GetDefaultPrinterW = xp_118 @2118
+GetFormA = xp_119 @2119
+GetFormW = xp_120 @2120
+GetJobA = xp_121 @2121
+GetJobNamedPropertyValue = xp_122 @2122
+GetJobW = xp_123 @2123
+GetPrintExecutionData = xp_124 @2124
+GetPrintOutputInfo = xp_125 @2125
+GetPrintProcessorDirectoryA = xp_126 @2126
+GetPrintProcessorDirectoryW = xp_127 @2127
+GetPrinterA = xp_128 @2128
+GetPrinterDataA = xp_129 @2129
+GetPrinterDataExA = xp_130 @2130
+GetPrinterDataExW = xp_131 @2131
+GetPrinterDataW = xp_132 @2132
+GetPrinterDriver2A = xp_133 @2133
+GetPrinterDriver2W = xp_134 @2134
+GetPrinterDriverA = xp_135 @2135
+GetPrinterDriverDirectoryA = xp_136 @2136
+GetPrinterDriverDirectoryW = xp_137 @2137
+GetPrinterDriverPackagePathA = xp_138 @2138
+GetPrinterDriverPackagePathW = xp_139 @2139
+GetPrinterDriverW = xp_140 @2140
+GetPrinterW = xp_141 @2141
+GetSpoolFileHandle = xp_142 @2142
+InstallPrinterDriverFromPackageA = xp_143 @2143
+InstallPrinterDriverFromPackageW = xp_144 @2144
+IsValidDevmodeA = xp_145 @2145
+IsValidDevmodeW = xp_146 @2146
+OpenPrinter2A = xp_147 @2147
+OpenPrinter2W = xp_148 @2148
+OpenPrinterA = xp_149 @2149
+OpenPrinterW = xp_150 @2150
+PerfClose = xp_151 @2151
+PerfCollect = xp_152 @2152
+PerfOpen = xp_153 @2153
+PlayGdiScriptOnPrinterIC = xp_154 @2154
+PrinterMessageBoxA = xp_155 @2155
+PrinterMessageBoxW = xp_156 @2156
+PrinterProperties = xp_157 @2157
+QueryColorProfile = xp_158 @2158
+QueryRemoteFonts = xp_159 @2159
+QuerySpoolMode = xp_160 @2160
+ReadPrinter = xp_161 @2161
+RegisterForPrintAsyncNotifications = xp_162 @2162
+ReportJobProcessingProgress = xp_163 @2163
+ResetPrinterA = xp_164 @2164
+ResetPrinterW = xp_165 @2165
+ScheduleJob = xp_166 @2166
+SeekPrinter = xp_167 @2167
+SetAllocFailCount = xp_168 @2168
+SetDefaultPrinterA = xp_169 @2169
+SetDefaultPrinterW = xp_170 @2170
+SetFormA = xp_171 @2171
+SetFormW = xp_172 @2172
+SetJobA = xp_173 @2173
+SetJobNamedProperty = xp_174 @2174
+SetJobW = xp_175 @2175
+SetPortA = xp_176 @2176
+SetPortW = xp_177 @2177
+SetPrinterA = xp_178 @2178
+SetPrinterDataA = xp_179 @2179
+SetPrinterDataExA = xp_180 @2180
+SetPrinterDataExW = xp_181 @2181
+SetPrinterDataW = xp_182 @2182
+SetPrinterW = xp_183 @2183
+SplDriverUnloadComplete = xp_184 @2184
+SpoolerDevQueryPrintW = xp_185 @2185
+SpoolerInit = xp_186 @2186
+SpoolerPrinterEvent = xp_187 @2187
+StartDocDlgA = xp_188 @2188
+StartDocDlgW = xp_189 @2189
+StartDocPrinterA = xp_190 @2190
+StartDocPrinterW = xp_191 @2191
+StartPagePrinter = xp_192 @2192
+UnRegisterForPrintAsyncNotifications = xp_193 @2193
+UploadPrinterDriverPackageA = xp_194 @2194
+UploadPrinterDriverPackageW = xp_195 @2195
+WaitForPrinterChange = xp_196 @2196
+WritePrinter = xp_197 @2197
+XcvDataW = xp_198 @2198
+xo_1 @1 NONAME
+xo_2 @2 NONAME
+xo_3 @3 NONAME
+xo_4 @4 NONAME
+xo_5 @5 NONAME
+xo_6 @6 NONAME
+xo_7 @7 NONAME
+xo_8 @8 NONAME
+xo_9 @9 NONAME
+xo_10 @10 NONAME
+xo_11 @11 NONAME
+xo_12 @12 NONAME
+xo_13 @13 NONAME
+xo_14 @14 NONAME
+xo_15 @15 NONAME
+xo_16 @16 NONAME
+xo_17 @17 NONAME
+xo_18 @18 NONAME
+xo_19 @19 NONAME
+xo_20 @20 NONAME
+xo_21 @21 NONAME
+xo_22 @22 NONAME
+xo_23 @23 NONAME
+xo_24 @24 NONAME
+xo_25 @25 NONAME
+xo_26 @26 NONAME
+xo_27 @27 NONAME
+xo_28 @28 NONAME
+xo_29 @29 NONAME
+xo_30 @30 NONAME
+xo_31 @31 NONAME
+xo_32 @32 NONAME
+xo_33 @33 NONAME
+xo_34 @34 NONAME
+xo_35 @35 NONAME
+xo_36 @36 NONAME
+xo_37 @37 NONAME
+xo_38 @38 NONAME
+xo_39 @39 NONAME
+xo_40 @40 NONAME
+xo_41 @41 NONAME
+xo_42 @42 NONAME
+xo_43 @43 NONAME
+xo_44 @44 NONAME
+xo_45 @45 NONAME
+xo_46 @46 NONAME
+xo_47 @47 NONAME
+xo_48 @48 NONAME
+xo_49 @49 NONAME
+xo_50 @50 NONAME
+xo_51 @51 NONAME
+xo_52 @52 NONAME
+xo_53 @53 NONAME
+xo_54 @54 NONAME
+xo_55 @55 NONAME
+xo_56 @56 NONAME
+xo_57 @57 NONAME
+xo_58 @58 NONAME
+xo_59 @59 NONAME
+xo_60 @60 NONAME
+xo_61 @61 NONAME
+xo_62 @62 NONAME
+xo_63 @63 NONAME
+xo_64 @64 NONAME
+xo_65 @65 NONAME
+xo_66 @66 NONAME
+xo_67 @67 NONAME
+xo_68 @68 NONAME
+xo_69 @69 NONAME
+xo_70 @70 NONAME
+xo_71 @71 NONAME
+xo_72 @72 NONAME
+xo_73 @73 NONAME
+xo_74 @74 NONAME
+xo_75 @75 NONAME
+xo_76 @76 NONAME
+xo_77 @77 NONAME
+xo_78 @78 NONAME
+xo_79 @79 NONAME
+xo_80 @80 NONAME
+xo_81 @81 NONAME
+xo_82 @82 NONAME
+xo_83 @83 NONAME
+xo_84 @84 NONAME
+xo_85 @85 NONAME
+xo_86 @86 NONAME
+xo_87 @87 NONAME
+xo_88 @88 NONAME
+xo_89 @89 NONAME
+xo_90 @90 NONAME
+xo_91 @91 NONAME
+xo_92 @92 NONAME
+xo_93 @93 NONAME
+xo_94 @94 NONAME
+xo_95 @95 NONAME
+xo_96 @96 NONAME
+xo_97 @97 NONAME
+xo_98 @98 NONAME
+xo_99 @99 NONAME
+xo_100 @100 NONAME
+xo_101 @101 NONAME
+xo_102 @102 NONAME
+xo_103 @103 NONAME
+xo_104 @104 NONAME
+xo_105 @105 NONAME
+xo_106 @106 NONAME
+xo_107 @107 NONAME
+xo_108 @108 NONAME
+xo_109 @109 NONAME
+xo_110 @110 NONAME
+xo_111 @111 NONAME
+xo_112 @112 NONAME
+xo_113 @113 NONAME
+xo_114 @114 NONAME
+xo_115 @115 NONAME
+xo_116 @116 NONAME
+xo_117 @117 NONAME
+xo_118 @118 NONAME
+xo_119 @119 NONAME
+xo_120 @120 NONAME
+xo_121 @121 NONAME
+xo_122 @122 NONAME
+xo_123 @123 NONAME
+xo_124 @124 NONAME
+xo_125 @125 NONAME
+xo_126 @126 NONAME
+xo_127 @127 NONAME
+xo_128 @128 NONAME
+xo_129 @129 NONAME
+xo_130 @130 NONAME
+xo_131 @131 NONAME
+xo_132 @132 NONAME
+xo_133 @133 NONAME
+xo_134 @134 NONAME
+xo_135 @135 NONAME
+xo_136 @136 NONAME
+xo_137 @137 NONAME
+xo_138 @138 NONAME
+xo_139 @139 NONAME
+xo_140 @140 NONAME
+xo_141 @141 NONAME
+xo_142 @142 NONAME
+xo_143 @143 NONAME
+xo_144 @144 NONAME
+xo_145 @145 NONAME
+xo_146 @146 NONAME
+xo_147 @147 NONAME
+xo_148 @148 NONAME
+xo_149 @149 NONAME
+xo_150 @150 NONAME
+xo_151 @151 NONAME
+xo_152 @152 NONAME
+xo_153 @153 NONAME
+xo_154 @154 NONAME
+xo_155 @155 NONAME
+xo_156 @156 NONAME
+xo_157 @157 NONAME
+xo_158 @158 NONAME
+xo_159 @159 NONAME
+xo_160 @160 NONAME
+xo_161 @161 NONAME
+xo_162 @162 NONAME
+xo_163 @163 NONAME
+xo_164 @164 NONAME
+xo_165 @165 NONAME
+xo_166 @166 NONAME
+xo_167 @167 NONAME
+xo_168 @168 NONAME
+xo_169 @169 NONAME
+xo_170 @170 NONAME
+xo_171 @171 NONAME
+xo_172 @172 NONAME
+xo_173 @173 NONAME
+xo_174 @174 NONAME
+xo_175 @175 NONAME
+xo_176 @176 NONAME
+xo_177 @177 NONAME
+xo_178 @178 NONAME
+xo_179 @179 NONAME
+xo_180 @180 NONAME
+xo_181 @181 NONAME
+xo_182 @182 NONAME
+xo_183 @183 NONAME
+xo_184 @184 NONAME
+xo_185 @185 NONAME
+xo_186 @186 NONAME
+xo_187 @187 NONAME
+xo_188 @188 NONAME
+xo_189 @189 NONAME
+xo_190 @190 NONAME
+xo_191 @191 NONAME
+xo_192 @192 NONAME
+xo_193 @193 NONAME
+xo_194 @194 NONAME
+xo_195 @195 NONAME
+xo_196 @196 NONAME
+xo_197 @197 NONAME
+xo_198 @198 NONAME
+xo_199 @199 NONAME
+xo_200 @200 NONAME
+xo_201 @201 NONAME
+xo_202 @202 NONAME
+xo_203 @203 NONAME
+xo_204 @204 NONAME
+xo_205 @205 NONAME
+xo_206 @206 NONAME
+xo_207 @207 NONAME
+xo_208 @208 NONAME
+xo_209 @209 NONAME
+xo_210 @210 NONAME
+xo_211 @211 NONAME
+xo_212 @212 NONAME
+xo_213 @213 NONAME
+xo_214 @214 NONAME
+xo_215 @215 NONAME
+xo_216 @216 NONAME
+xo_217 @217 NONAME
+xo_218 @218 NONAME
+xo_219 @219 NONAME
+xo_220 @220 NONAME
+xo_221 @221 NONAME
+xo_222 @222 NONAME
+xo_223 @223 NONAME
+xo_224 @224 NONAME
+xo_225 @225 NONAME
+xo_226 @226 NONAME
+xo_227 @227 NONAME
+xo_228 @228 NONAME
+xo_229 @229 NONAME
+xo_230 @230 NONAME
+xo_231 @231 NONAME
+xo_232 @232 NONAME
+xo_233 @233 NONAME
+xo_234 @234 NONAME
+xo_235 @235 NONAME
+xo_236 @236 NONAME
+xo_237 @237 NONAME
+xo_238 @238 NONAME
+xo_239 @239 NONAME
+xo_240 @240 NONAME
+xo_241 @241 NONAME
+xo_242 @242 NONAME
+xo_243 @243 NONAME
+xo_244 @244 NONAME
+xo_245 @245 NONAME
+xo_246 @246 NONAME
+xo_247 @247 NONAME
+xo_248 @248 NONAME
+xo_249 @249 NONAME
+xo_250 @250 NONAME
+xo_251 @251 NONAME
+xo_252 @252 NONAME
+xo_253 @253 NONAME
+xo_254 @254 NONAME
+xo_255 @255 NONAME
+xo_256 @256 NONAME
+xo_257 @257 NONAME
+xo_258 @258 NONAME
+xo_259 @259 NONAME
+xo_260 @260 NONAME
+xo_261 @261 NONAME
+xo_262 @262 NONAME
+xo_263 @263 NONAME
+xo_264 @264 NONAME
+xo_265 @265 NONAME
+xo_266 @266 NONAME
+xo_267 @267 NONAME
+xo_268 @268 NONAME
+xo_269 @269 NONAME
+xo_270 @270 NONAME
+xo_271 @271 NONAME
+xo_272 @272 NONAME
+xo_273 @273 NONAME
+xo_274 @274 NONAME
+xo_275 @275 NONAME
+xo_276 @276 NONAME
+xo_277 @277 NONAME
+xo_278 @278 NONAME
+xo_279 @279 NONAME
+xo_280 @280 NONAME
+xo_281 @281 NONAME
+xo_282 @282 NONAME
+xo_283 @283 NONAME
+xo_284 @284 NONAME
+xo_285 @285 NONAME
+xo_286 @286 NONAME
+xo_287 @287 NONAME
+xo_288 @288 NONAME
+xo_289 @289 NONAME
+xo_290 @290 NONAME
+xo_291 @291 NONAME
+xo_292 @292 NONAME
+xo_293 @293 NONAME
+xo_294 @294 NONAME
+xo_295 @295 NONAME
+xo_296 @296 NONAME
+xo_297 @297 NONAME
+xo_298 @298 NONAME
+xo_299 @299 NONAME
+xo_300 @300 NONAME
+xo_301 @301 NONAME
+xo_302 @302 NONAME
+xo_303 @303 NONAME
+xo_304 @304 NONAME
+xo_305 @305 NONAME
+xo_306 @306 NONAME
+xo_307 @307 NONAME
+xo_308 @308 NONAME
+xo_309 @309 NONAME
+xo_310 @310 NONAME
+xo_311 @311 NONAME
+xo_312 @312 NONAME
+xo_313 @313 NONAME
+xo_314 @314 NONAME
+xo_315 @315 NONAME
+xo_316 @316 NONAME
+xo_317 @317 NONAME
+xo_318 @318 NONAME
+xo_319 @319 NONAME
+xo_320 @320 NONAME
+xo_321 @321 NONAME
+xo_322 @322 NONAME
+xo_323 @323 NONAME
+xo_324 @324 NONAME
+xo_325 @325 NONAME
+xo_326 @326 NONAME
+xo_327 @327 NONAME
+xo_328 @328 NONAME
+xo_329 @329 NONAME
+xo_330 @330 NONAME
+xo_331 @331 NONAME
+xo_332 @332 NONAME
+xo_333 @333 NONAME
+xo_334 @334 NONAME
+xo_335 @335 NONAME
+xo_336 @336 NONAME
+xo_337 @337 NONAME
+xo_338 @338 NONAME
+xo_339 @339 NONAME
+xo_340 @340 NONAME
+xo_341 @341 NONAME
+xo_342 @342 NONAME
+xo_343 @343 NONAME
+xo_344 @344 NONAME
+xo_345 @345 NONAME
+xo_346 @346 NONAME
+xo_347 @347 NONAME
+xo_348 @348 NONAME
+xo_349 @349 NONAME
+xo_350 @350 NONAME
+xo_351 @351 NONAME
+xo_352 @352 NONAME
+xo_353 @353 NONAME
+xo_354 @354 NONAME
+xo_355 @355 NONAME
+xo_356 @356 NONAME
+xo_357 @357 NONAME
+xo_358 @358 NONAME
+xo_359 @359 NONAME
+xo_360 @360 NONAME
+xo_361 @361 NONAME
+xo_362 @362 NONAME
+xo_363 @363 NONAME
+xo_364 @364 NONAME
+xo_365 @365 NONAME
+xo_366 @366 NONAME
+xo_367 @367 NONAME
+xo_368 @368 NONAME
+xo_369 @369 NONAME
+xo_370 @370 NONAME
+xo_371 @371 NONAME
+xo_372 @372 NONAME
+xo_373 @373 NONAME
+xo_374 @374 NONAME
+xo_375 @375 NONAME
+xo_376 @376 NONAME
+xo_377 @377 NONAME
+xo_378 @378 NONAME
+xo_379 @379 NONAME
+xo_380 @380 NONAME
+xo_381 @381 NONAME
+xo_382 @382 NONAME
+xo_383 @383 NONAME
+xo_384 @384 NONAME
+xo_385 @385 NONAME
+xo_386 @386 NONAME
+xo_387 @387 NONAME
+xo_388 @388 NONAME
+xo_389 @389 NONAME
+xo_390 @390 NONAME
+xo_391 @391 NONAME
+xo_392 @392 NONAME
+xo_393 @393 NONAME
+xo_394 @394 NONAME
+xo_395 @395 NONAME
+xo_396 @396 NONAME
+xo_397 @397 NONAME
+xo_398 @398 NONAME
+xo_399 @399 NONAME

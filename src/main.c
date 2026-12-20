@@ -1,0 +1,543 @@
+// StirlingFix - winspool.drv proxy for Stirling 1.31
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <imm.h>
+
+extern const char *const g_exp_names[];
+extern const int g_exp_count, g_ord_first, g_ord_count;
+extern void *g_exp_tbl[], *g_ord_tbl[];
+void prof_common(void); void prof_exit(void);
+
+#define F_IME    1
+#define F_CARET  2
+#define F_SINFO  4
+#define F_DBUF   8
+#define F_COAL   16
+#define F_TEXT   32
+#define F_ALWAYS 0x8000
+
+static HMODULE g_real, g_self, g_exe;
+static DWORD g_mainTid;
+static char g_dir[MAX_PATH], g_ini[MAX_PATH];
+static unsigned g_cfg;
+static int g_bench;
+
+static int __cdecl missing_stub(void){ return 0; }
+
+/* ------------------------------------------------------------ util */
+static LONGLONG g_qpf;
+static LONGLONG now(void){ LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static int us(LONGLONG t){ return (int)((double)t*1000000.0/(double)g_qpf); }
+
+static HANDLE g_log=INVALID_HANDLE_VALUE;
+static void logs(const char *s){ DWORD n; if(g_log!=INVALID_HANDLE_VALUE) WriteFile(g_log,s,lstrlenA(s),&n,0); }
+static void logf(const char *fmt,...){ char b[1024]; va_list a; va_start(a,fmt); wvsprintfA(b,fmt,a); va_end(a); logs(b); }
+
+/* ------------------------------------------------------------ profiler slots */
+typedef struct { const char *dll,*name; void *target,*orig; void **iat; unsigned cnt; LONGLONG incl,excl,mx; } SLOT;
+#define MAXSLOT 800
+static SLOT g_slots[MAXSLOT]; static int g_nslots;
+typedef struct { void *ret; int idx; DWORD esp; LONGLONG t0,child; } SH;
+#define MAXSH 256
+static SH g_sh[MAXSH]; static int g_sp;
+
+void* __cdecl prof_enter(int idx, void **pret){
+    SLOT *s=&g_slots[idx];
+    if(GetCurrentThreadId()!=g_mainTid) return s->target;
+    DWORD esp=(DWORD)pret;
+    while(g_sp>0 && g_sh[g_sp-1].esp<=esp) g_sp--;
+    if(g_sp>=MAXSH) return s->target;
+    SH *e=&g_sh[g_sp++]; e->ret=*pret; e->idx=idx; e->esp=esp; e->child=0;
+    *pret=(void*)prof_exit; e->t0=now();
+    return s->target;
+}
+void* __cdecl prof_leave(DWORD esp){
+    LONGLONG t=now();
+    while(g_sp>1 && g_sh[g_sp-2].esp<esp) g_sp--;
+    SH *e=&g_sh[--g_sp]; SLOT *s=&g_slots[e->idx];
+    LONGLONG dt=t-e->t0;
+    s->cnt++; s->incl+=dt; s->excl+=dt-e->child; if(dt>s->mx) s->mx=dt;
+    if(g_sp>0) g_sh[g_sp-1].child+=dt;
+    return e->ret;
+}
+
+/* ------------------------------------------------------------ IAT */
+typedef struct { const char *dll,*name; void *hook; void **porig; unsigned flag; void **iat; int slot; void *orig; } HOOK;
+
+static void iat_write(void **p, void *v){ DWORD o; VirtualProtect(p,4,PAGE_READWRITE,&o); *p=v; VirtualProtect(p,4,o,&o); }
+
+typedef void (*IMPCB)(const char *dll,const char *name,void **iat,void *ctx);
+static void enum_imports(IMPCB cb, void *ctx){
+    BYTE *b=(BYTE*)g_exe; IMAGE_NT_HEADERS *nt=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
+    DWORD rva=nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress; if(!rva) return;
+    for(IMAGE_IMPORT_DESCRIPTOR *d=(IMAGE_IMPORT_DESCRIPTOR*)(b+rva); d->Name; d++){
+        const char *dll=(const char*)(b+d->Name);
+        IMAGE_THUNK_DATA *ilt=(IMAGE_THUNK_DATA*)(b+(d->OriginalFirstThunk?d->OriginalFirstThunk:d->FirstThunk));
+        void **iat=(void**)(b+d->FirstThunk);
+        for(;ilt->u1.AddressOfData;ilt++,iat++){
+            if(ilt->u1.Ordinal&IMAGE_ORDINAL_FLAG) continue;
+            cb(dll,(const char*)((IMAGE_IMPORT_BY_NAME*)(b+ilt->u1.AddressOfData))->Name,iat,ctx);
+        }
+    }
+}
+
+/* ------------------------------------------------------------ fix: IME */
+static BOOL (WINAPI *o_ImmSetCompositionWindow)(HIMC,LPCOMPOSITIONFORM);
+static HIMC (WINAPI *o_ImmGetContext)(HWND);
+static BOOL (WINAPI *o_ImmReleaseContext)(HWND,HIMC);
+static LRESULT (WINAPI *o_DefWindowProcA)(HWND,UINT,WPARAM,LPARAM);
+static LRESULT (WINAPI *o_CallWindowProcA)(WNDPROC,HWND,UINT,WPARAM,LPARAM);
+static HWND ime_last_hwnd, ime_hwnd; static HIMC ime_last_imc, ime_applied_imc;
+static COMPOSITIONFORM ime_pending, ime_applied; static int ime_has_pending, ime_has_applied;
+static UINT_PTR ime_timer; static int g_imeDelay=120;
+
+static int cf_same(const COMPOSITIONFORM *a,const COMPOSITIONFORM *b){
+    return a->dwStyle==b->dwStyle && a->ptCurrentPos.x==b->ptCurrentPos.x && a->ptCurrentPos.y==b->ptCurrentPos.y &&
+           (!(a->dwStyle&(CFS_RECT|CFS_EXCLUDE)) || EqualRect(&a->rcArea,&b->rcArea));
+}
+static void ime_flush(void){
+    if(ime_timer){ KillTimer(NULL,ime_timer); ime_timer=0; }
+    if(!ime_has_pending) return;
+    ime_has_pending=0;
+    if(!IsWindow(ime_hwnd)) return;
+    HIMC h=o_ImmGetContext(ime_hwnd);
+    if(h){ o_ImmSetCompositionWindow(h,&ime_pending); ime_applied=ime_pending; ime_applied_imc=h; ime_has_applied=1; o_ImmReleaseContext(ime_hwnd,h); }
+}
+static VOID CALLBACK ime_timerproc(HWND w,UINT m,UINT_PTR id,DWORD t){ ime_flush(); }
+static DWORD ime_ctx_tick;
+static HIMC WINAPI h_ImmGetContext(HWND w){
+    if(GetCurrentThreadId()!=g_mainTid) return o_ImmGetContext(w);
+    DWORD t=GetTickCount();
+    if(w && w==ime_last_hwnd && ime_last_imc && t-ime_ctx_tick<1000) return ime_last_imc;
+    HIMC h=o_ImmGetContext(w); ime_last_hwnd=w; ime_last_imc=h; ime_ctx_tick=t; return h;
+}
+static BOOL WINAPI h_ImmReleaseContext(HWND w,HIMC h){
+    if(h && h==ime_last_imc && w==ime_last_hwnd) return TRUE;   /* real one is a no-op as well */
+    return o_ImmReleaseContext(w,h);
+}
+static BOOL WINAPI h_ImmSetCompositionWindow(HIMC h,LPCOMPOSITIONFORM f){
+    if(!f || !h || h!=ime_last_imc || GetCurrentThreadId()!=g_mainTid) return o_ImmSetCompositionWindow(h,f);
+    if(!ime_has_pending && ime_has_applied && h==ime_applied_imc && cf_same(f,&ime_applied)) return TRUE;
+    ime_pending=*f; ime_hwnd=ime_last_hwnd; ime_has_pending=1;
+    ime_timer=SetTimer(NULL,ime_timer,g_imeDelay,ime_timerproc);
+    return TRUE;
+}
+static LRESULT WINAPI h_DefWindowProcA(HWND w,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_IME_STARTCOMPOSITION && ime_has_pending) ime_flush();
+    return o_DefWindowProcA(w,m,wp,lp);
+}
+static LRESULT WINAPI h_CallWindowProcA(WNDPROC p,HWND w,UINT m,WPARAM wp,LPARAM lp){
+    if(m==WM_IME_STARTCOMPOSITION && ime_has_pending) ime_flush();
+    return o_CallWindowProcA(p,w,m,wp,lp);
+}
+
+/* ------------------------------------------------------------ fix: caret */
+static BOOL (WINAPI *o_CreateCaret)(HWND,HBITMAP,int,int);
+static BOOL (WINAPI *o_DestroyCaret)(void);
+static BOOL (WINAPI *o_ShowCaret)(HWND);
+static BOOL (WINAPI *o_HideCaret)(HWND);
+static HWND car_hwnd; static HBITMAP car_bmp; static int car_w,car_h,car_valid,car_L,car_P;
+
+static BOOL WINAPI h_CreateCaret(HWND w,HBITMAP b,int cw,int ch){
+    if(car_valid && w==car_hwnd && b==car_bmp && cw==car_w && ch==car_h && car_L<=1 && car_P<=1){
+        GUITHREADINFO g; g.cbSize=sizeof g;
+        if(GetGUIThreadInfo(GetCurrentThreadId(),&g) && g.hwndCaret==w){
+            if(car_P<car_L && car_P==0 && car_L==1){ /* was left logically hidden: really hide */ if(o_HideCaret(w)) car_P=1; }
+            car_L=1; return TRUE;
+        }
+    }
+    BOOL r=o_CreateCaret(w,b,cw,ch);
+    car_valid=r; car_hwnd=w; car_bmp=b; car_w=cw; car_h=ch; car_L=car_P=1;
+    return r;
+}
+static BOOL WINAPI h_DestroyCaret(void){ car_valid=0; return o_DestroyCaret(); }
+static BOOL WINAPI h_ShowCaret(HWND w){
+    if(!car_valid || (w && w!=car_hwnd)) return o_ShowCaret(w);
+    if(car_L>0) car_L--;
+    if(car_P>car_L){ BOOL r=o_ShowCaret(w); if(r) car_P--; return r; }
+    return TRUE;
+}
+static BOOL WINAPI h_HideCaret(HWND w){
+    if(!car_valid || (w && w!=car_hwnd)) return o_HideCaret(w);
+    BOOL r=o_HideCaret(w); if(r){ car_L++; car_P++; } return r;
+}
+
+/* ------------------------------------------------------------ fix: scroll info */
+static int (WINAPI *o_SetScrollInfo)(HWND,int,LPCSCROLLINFO,BOOL);
+static int WINAPI h_SetScrollInfo(HWND w,int bar,LPCSCROLLINFO si,BOOL redraw){
+    if(si && si->cbSize>=sizeof(SCROLLINFO) && (si->fMask&~SIF_TRACKPOS)==(SIF_RANGE|SIF_PAGE|SIF_POS)){
+        SCROLLINFO c; c.cbSize=sizeof c; c.fMask=SIF_RANGE|SIF_PAGE|SIF_POS;
+        if(GetScrollInfo(w,bar,&c) && c.nMin==si->nMin && c.nMax==si->nMax && c.nPage==si->nPage && c.nPos==si->nPos) return c.nPos;
+    }
+    return o_SetScrollInfo(w,bar,si,redraw);
+}
+
+/* ------------------------------------------------------------ fix: double buffered WM_PAINT */
+static HDC (WINAPI *o_BeginPaint)(HWND,LPPAINTSTRUCT);
+static BOOL (WINAPI *o_EndPaint)(HWND,const PAINTSTRUCT*);
+static HDC db_dc, db_real; static HBITMAP db_bmp, db_oldbmp; static int db_w,db_h,db_save,db_active; static HWND db_hwnd;
+
+static HDC WINAPI h_BeginPaint(HWND w,LPPAINTSTRUCT ps){
+    HDC dc=o_BeginPaint(w,ps);
+    if(!dc || db_active || GetCurrentThreadId()!=g_mainTid) return dc;
+    if(!(GetWindowLongA(w,GWL_STYLE)&WS_VSCROLL)) return dc;
+    RECT rc=ps->rcPaint; if(rc.right<=rc.left || rc.bottom<=rc.top) return dc;
+    RECT cl; GetClientRect(w,&cl);
+    if(cl.right>db_w || cl.bottom>db_h || !db_dc){
+        if(!db_dc){ db_dc=CreateCompatibleDC(dc); if(!db_dc) return dc; }
+        int nw=cl.right>db_w?cl.right+64:db_w, nh=cl.bottom>db_h?cl.bottom+64:db_h;
+        HBITMAP nb=CreateCompatibleBitmap(dc,nw,nh); if(!nb) return dc;
+        HBITMAP ob=(HBITMAP)SelectObject(db_dc,nb);
+        if(db_bmp) DeleteObject(db_bmp); else db_oldbmp=ob;
+        db_bmp=nb; db_w=nw; db_h=nh;
+    }
+    db_save=SaveDC(db_dc);
+    BitBlt(db_dc,rc.left,rc.top,rc.right-rc.left,rc.bottom-rc.top,dc,rc.left,rc.top,SRCCOPY);
+    IntersectClipRect(db_dc,rc.left,rc.top,rc.right,rc.bottom);
+    db_real=dc; db_hwnd=w; db_active=1; ps->hdc=db_dc;
+    return db_dc;
+}
+static BOOL WINAPI h_EndPaint(HWND w,const PAINTSTRUCT *ps){
+    if(db_active && w==db_hwnd && ps && ps->hdc==db_dc){
+        RECT rc=ps->rcPaint;
+        RestoreDC(db_dc,db_save);
+        BitBlt(db_real,rc.left,rc.top,rc.right-rc.left,rc.bottom-rc.top,db_dc,rc.left,rc.top,SRCCOPY);
+        ((PAINTSTRUCT*)ps)->hdc=db_real; db_active=0;
+    }
+    return o_EndPaint(w,ps);
+}
+
+/* ------------------------------------------------------------ fix: coalesce UpdateWindow while input is pending */
+static BOOL (WINAPI *o_UpdateWindow)(HWND);
+static DWORD coal_last; static int g_coalMs=33;
+static BOOL WINAPI h_UpdateWindow(HWND w){
+    if(GetCurrentThreadId()==g_mainTid){
+        DWORD t=GetTickCount();
+        if(t-coal_last<(DWORD)g_coalMs && (HIWORD(GetQueueStatus(QS_KEY|QS_MOUSEBUTTON))&(QS_KEY|QS_MOUSEBUTTON))) return TRUE;
+        coal_last=t;
+    }
+    return o_UpdateWindow(w);
+}
+
+
+/* ------------------------------------------------------------ fix: text (glyph-index output, no font linking / EUDC / Uniscribe) */
+static BOOL (WINAPI *o_ExtTextOutA)(HDC,int,int,UINT,const RECT*,LPCSTR,UINT,const INT*);
+static int g_atlas=1;
+/* mode 0 = leave alone
+   mode 1 = antialiased TrueType font: draw by glyph index (no font linking / EUDC / Uniscribe)
+   mode 3 = bilevel font (bitmap font, or TrueType drawn from embedded bitmaps): own glyph atlas.
+            Every character is rendered by GDI exactly once into a monochrome atlas; after that a line
+            is composed from the atlas and sent to the window with a single BitBlt. */
+#define AT_COLS 128
+#define AT_ROWS 96
+typedef struct { LOGFONTA lf; int mode; UINT cp; WORD *tbl; WORD gDot,gMid; int cw,ch,tt; HDC adc; HBITMAP abmp,aold; int nslot; } FONTC;
+#define NFONTC 4
+static FONTC g_fc[NFONTC]; static int g_fcNext;
+static HDC g_lineDC; static HBITMAP g_lineBmp;
+#define LINE_W 4096
+#define LINE_H 64
+#define G_UNKNOWN 0xFFFE
+#define G_MISSING 0xFFFF
+static int bytes_eq(const void *a,const void *b,int n){ const BYTE *p=a,*q=b; while(n--) if(*p++!=*q++) return 0; return 1; }
+static WORD glyph_of(HDC dc,WCHAR wc){ WORD g=G_MISSING; if(GetGlyphIndicesW(dc,&wc,1,&g,GGI_MARK_NONEXISTING_GLYPHS)==GDI_ERROR) return G_MISSING; return g>=G_UNKNOWN?G_MISSING:g; }
+
+/* does this font render with gray / coloured (antialiased) pixels? */
+static int font_is_aa(HDC dc,HFONT hf,int w,int h){
+    int aa=0; HDC m=CreateCompatibleDC(dc); if(!m) return 1;
+    HBITMAP b=CreateCompatibleBitmap(dc,w*4,h); if(!b){ DeleteDC(m); return 1; }
+    HBITMAP ob=(HBITMAP)SelectObject(m,b); HFONT of=(HFONT)SelectObject(m,hf);
+    RECT r={0,0,w*4,h}; SetTextColor(m,0); SetBkColor(m,0xFFFFFF);
+    o_ExtTextOutA(m,0,0,ETO_OPAQUE,&r,"W8\x82\xA0",4,0);
+    for(int y=0;y<h && !aa;y++) for(int x=0;x<w*4;x++){ COLORREF c=GetPixel(m,x,y); if(c!=0 && c!=0xFFFFFF){ aa=1; break; } }
+    SelectObject(m,of); SelectObject(m,ob); DeleteObject(b); DeleteDC(m);
+    return aa;
+}
+static FONTC *font_cache(HDC dc){
+    HFONT hf=(HFONT)GetCurrentObject(dc,OBJ_FONT); if(!hf) return 0;
+    LOGFONTA lf; int i; for(i=0;i<(int)sizeof lf;i++) ((BYTE*)&lf)[i]=0;
+    if(!GetObjectA(hf,sizeof lf,&lf)) return 0;
+    for(i=0;i<NFONTC;i++) if(g_fc[i].tbl && bytes_eq(&lf,&g_fc[i].lf,sizeof lf)) return &g_fc[i];
+    FONTC *f=&g_fc[g_fcNext]; g_fcNext=(g_fcNext+1)%NFONTC;
+    f->lf=lf; f->mode=0; f->nslot=0;
+    if(lf.lfCharSet==SHIFTJIS_CHARSET) f->cp=932;
+    else { CHARSETINFO ci; f->cp=(lf.lfCharSet!=DEFAULT_CHARSET && lf.lfCharSet!=ANSI_CHARSET && TranslateCharsetInfo((DWORD*)(ULONG_PTR)lf.lfCharSet,&ci,TCI_SRCCHARSET))?ci.ciACP:GetACP(); }
+    if(!f->tbl){ f->tbl=(WORD*)VirtualAlloc(0,65536*sizeof(WORD),MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE); if(!f->tbl) return 0; }
+    for(i=0;i<65536;i++) f->tbl[i]=G_UNKNOWN;
+    CPINFO cpi; if(!GetCPInfo(f->cp,&cpi) || cpi.MaxCharSize>2) return f;
+    TEXTMETRICA tm; if(!GetTextMetricsA(dc,&tm)) return f;
+    f->cw=tm.tmAveCharWidth; f->ch=tm.tmHeight; f->tt=0;
+    int fixed=!(tm.tmPitchAndFamily&TMPF_FIXED_PITCH);
+    if(tm.tmPitchAndFamily&(TMPF_TRUETYPE|TMPF_VECTOR)){
+        WORD a=glyph_of(dc,L'A'); f->gDot=glyph_of(dc,L'.'); f->gMid=glyph_of(dc,0x30FB);
+        if(f->gMid==G_MISSING) f->gMid=glyph_of(dc,0x3000);
+        if(a!=G_MISSING && f->gDot!=G_MISSING && a!=f->gDot && f->gMid!=G_MISSING) f->tt=1;
+    }
+    int aa=1;
+    if(g_atlas && !f->tt && fixed && f->cw>=3 && f->cw*2<=LINE_H && f->ch>=4 && f->ch<=LINE_H) aa=0;      /* bitmap font: always bilevel enough */
+    else if(g_atlas && fixed && f->cw>=3 && f->cw*2<=LINE_H && f->ch>=4 && f->ch<=LINE_H && !lf.lfEscapement && !lf.lfOrientation) aa=font_is_aa(dc,hf,f->cw,f->ch);
+    if(!aa){
+        if(!f->adc) f->adc=CreateCompatibleDC(0);
+        if(f->adc){ HBITMAP nb=CreateBitmap(AT_COLS*2*f->cw,AT_ROWS*f->ch,1,1,0);      /* atlas for this cell size */
+            if(nb){ HBITMAP ob=(HBITMAP)SelectObject(f->adc,nb); if(f->abmp) DeleteObject(f->abmp); else f->aold=ob; f->abmp=nb; f->mode=3; } }
+        if(!g_lineDC){ g_lineDC=CreateCompatibleDC(0); g_lineBmp=CreateBitmap(LINE_W,LINE_H,1,1,0); if(g_lineDC && g_lineBmp) SelectObject(g_lineDC,g_lineBmp); else f->mode=0; }
+    }
+    if(f->mode==0 && f->tt) f->mode=1;
+    if(g_bench) logf("font: face=\"%s\" h=%d w=%d weight=%d charset=%d quality=%d | tm h=%d avew=%d maxw=%d pitchfam=%02x | cp=%d tt=%d aa=%d mode=%d\r\n",lf.lfFaceName,lf.lfHeight,lf.lfWidth,lf.lfWeight,lf.lfCharSet,lf.lfQuality,tm.tmHeight,tm.tmAveCharWidth,tm.tmMaxCharWidth,tm.tmPitchAndFamily,f->cp,f->tt,aa,f->mode);
+    return f;
+}
+/* render one character into a new atlas slot; returns slot number or G_MISSING when the atlas is full */
+static WORD atlas_add(FONTC *f,HDC dc,LPCSTR p,int len){
+    if(f->nslot>=AT_COLS*AT_ROWS) return G_MISSING;
+    int slot=f->nslot++, sx=(slot%AT_COLS)*2*f->cw, sy=(slot/AT_COLS)*f->ch;
+    RECT r={sx,sy,sx+2*f->cw,sy+f->ch};
+    HFONT hf=(HFONT)GetCurrentObject(dc,OBJ_FONT), of=(HFONT)SelectObject(f->adc,hf);
+    SetTextColor(f->adc,0); SetBkColor(f->adc,0xFFFFFF); SetBkMode(f->adc,OPAQUE);
+    int done=0;
+    if(f->tt){   /* TrueType: by glyph index, so font linking / EUDC are never consulted */
+        WCHAR wc[4]; WORD g=G_MISSING; int n=MultiByteToWideChar(f->cp,MB_ERR_INVALID_CHARS,p,len,wc,4);
+        if(n==1 && !(wc[0]>=0xE000 && wc[0]<=0xF8FF) && wc[0]>=0x20 && !(wc[0]>=0x7F && wc[0]<0xA0)) g=glyph_of(f->adc,wc[0]);
+        if(g==G_MISSING) g=len==2?f->gMid:f->gDot;
+        done=ExtTextOutW(f->adc,sx,sy,ETO_OPAQUE|ETO_CLIPPED|ETO_GLYPH_INDEX,&r,(LPCWSTR)&g,1,0);
+    }
+    if(!done) o_ExtTextOutA(f->adc,sx,sy,ETO_OPAQUE|ETO_CLIPPED,&r,p,len,0);     /* bitmap font: exactly what Stirling would have drawn */
+    SelectObject(f->adc,of);
+    return (WORD)slot;
+}
+static BOOL WINAPI h_ExtTextOutA(HDC dc,int x,int y,UINT opt,const RECT *rc,LPCSTR str,UINT n,const INT *dx){
+    UINT i,k;
+    if(!str || !n || n>120 || (opt&(ETO_GLYPH_INDEX|ETO_PDY)) || GetCurrentThreadId()!=g_mainTid) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);
+    for(i=0;i<n;i++) if((BYTE)str[i]>=0x80) break;
+    if(i==n) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);          /* pure ASCII: already fast */
+    FONTC *f=font_cache(dc);
+    if(!f || !f->mode) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);
+    if(f->mode==3){
+        if(GetTextAlign(dc)&(TA_UPDATECP|TA_RIGHT|TA_CENTER|TA_BOTTOM|TA_BASELINE)) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);
+        WORD sl[128]; int xo[128],wd[128],cum=0,cnt=0;
+        for(i=0;i<n;){
+            BYTE b=(BYTE)str[i]; int len=(b>=0x80 && i+1<n && IsDBCSLeadByteEx(f->cp,b))?2:1;
+            UINT code=len==2?((UINT)b<<8)|(BYTE)str[i+1]:b;
+            WORD g=f->tbl[code];
+            if(g==G_UNKNOWN){ g=atlas_add(f,dc,str+i,len); if(g==G_MISSING) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx); f->tbl[code]=g; }
+            sl[cnt]=g; xo[cnt]=cum; wd[cnt]=len*f->cw; cnt++;
+            cum+=dx?dx[i]+(len==2?dx[i+1]:0):f->cw*len; i+=len;
+        }
+        int w=xo[cnt-1]+wd[cnt-1]; if(cum>w) w=cum;
+        if(w<=0 || w>LINE_W) return o_ExtTextOutA(dc,x,y,opt,rc,str,n,dx);
+        PatBlt(g_lineDC,0,0,w,f->ch,WHITENESS);
+        for(k=0;k<(UINT)cnt;k++) if(xo[k]>=0) BitBlt(g_lineDC,xo[k],0,wd[k],f->ch,f->adc,(sl[k]%AT_COLS)*2*f->cw,(sl[k]/AT_COLS)*f->ch,SRCCOPY);
+        if((opt&ETO_OPAQUE) && rc) o_ExtTextOutA(dc,0,0,ETO_OPAQUE,rc,"",0,0);
+        int l=x,t=y,r=x+w,bt=y+f->ch;
+        if((opt&ETO_CLIPPED) && rc){ if(l<rc->left) l=rc->left; if(t<rc->top) t=rc->top; if(r>rc->right) r=rc->right; if(bt>rc->bottom) bt=rc->bottom; }
+        if(r<=l || bt<=t) return TRUE;
+        if(GetBkMode(dc)==OPAQUE) BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCCOPY);          /* 0 bits -> text colour, 1 bits -> background colour */
+        else { COLORREF tc=SetTextColor(dc,0), bc=SetBkColor(dc,0xFFFFFF);
+            BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCAND);
+            SetTextColor(dc,tc); SetBkColor(dc,0);
+            BitBlt(dc,l,t,r-l,bt-t,g_lineDC,l-x,t-y,SRCPAINT);
+            SetBkColor(dc,bc); }
+        return TRUE;
+    }
+    /* mode 1 */
+    WORD gl[128]; INT adv[128];
+    for(i=0,k=0;i<n;k++){
+        BYTE b=(BYTE)str[i]; int len=(b>=0x80 && i+1<n && IsDBCSLeadByteEx(f->cp,b))?2:1;
+        UINT code=len==2?((UINT)b<<8)|(BYTE)str[i+1]:b;
+        WORD g=f->tbl[code];
+        if(g==G_UNKNOWN){
+            WCHAR wc[4]; int r=MultiByteToWideChar(f->cp,MB_ERR_INVALID_CHARS,str+i,len,wc,4);
+            if(r!=1 || (wc[0]>=0xE000 && wc[0]<=0xF8FF) || wc[0]<0x20 || (wc[0]>=0x7F && wc[0]<0xA0)) g=G_MISSING; else g=glyph_of(dc,wc[0]);
+            f->tbl[code]=g;
+        }
+        if(g==G_MISSING) g=len==2?f->gMid:f->gDot;
+        gl[k]=g; adv[k]=dx?dx[i]+(len==2?dx[i+1]:0):0; i+=len;
+    }
+    return ExtTextOutW(dc,x,y,opt|ETO_GLYPH_INDEX,rc,(LPCWSTR)gl,k,dx?adv:0);
+}
+
+/* ------------------------------------------------------------ bench */
+static LPSTR (WINAPI *o_GetCommandLineA)(void);
+static char g_cmd[1024], g_benchfile[MAX_PATH];
+static LPSTR WINAPI h_GetCommandLineA(void){ return g_cmd; }
+
+static HOOK g_hooks[]={
+    {"IMM32.dll","ImmGetContext",h_ImmGetContext,(void**)&o_ImmGetContext,F_IME},
+    {"IMM32.dll","ImmSetCompositionWindow",h_ImmSetCompositionWindow,(void**)&o_ImmSetCompositionWindow,F_IME},
+    {"IMM32.dll","ImmReleaseContext",h_ImmReleaseContext,(void**)&o_ImmReleaseContext,F_IME},
+    {"USER32.dll","DefWindowProcA",h_DefWindowProcA,(void**)&o_DefWindowProcA,F_IME},
+    {"USER32.dll","CallWindowProcA",h_CallWindowProcA,(void**)&o_CallWindowProcA,F_IME},
+    {"USER32.dll","CreateCaret",h_CreateCaret,(void**)&o_CreateCaret,F_CARET},
+    {"USER32.dll","DestroyCaret",h_DestroyCaret,(void**)&o_DestroyCaret,F_CARET},
+    {"USER32.dll","ShowCaret",h_ShowCaret,(void**)&o_ShowCaret,F_CARET},
+    {"USER32.dll","HideCaret",h_HideCaret,(void**)&o_HideCaret,F_CARET},
+    {"USER32.dll","SetScrollInfo",h_SetScrollInfo,(void**)&o_SetScrollInfo,F_SINFO},
+    {"USER32.dll","BeginPaint",h_BeginPaint,(void**)&o_BeginPaint,F_DBUF},
+    {"USER32.dll","EndPaint",h_EndPaint,(void**)&o_EndPaint,F_DBUF},
+    {"GDI32.dll","ExtTextOutA",h_ExtTextOutA,(void**)&o_ExtTextOutA,F_TEXT},
+    {"USER32.dll","UpdateWindow",h_UpdateWindow,(void**)&o_UpdateWindow,F_COAL},
+    {"KERNEL32.dll","GetCommandLineA",h_GetCommandLineA,(void**)&o_GetCommandLineA,F_ALWAYS},
+};
+#define NHOOKS (sizeof g_hooks/sizeof g_hooks[0])
+
+static void cb_find(const char *dll,const char *name,void **iat,void *ctx){
+    for(unsigned i=0;i<NHOOKS;i++) if(!g_hooks[i].iat && !lstrcmpiA(dll,g_hooks[i].dll) && !lstrcmpA(name,g_hooks[i].name)){
+        g_hooks[i].iat=iat; g_hooks[i].orig=*iat; *g_hooks[i].porig=*iat; g_hooks[i].slot=-1;
+    }
+}
+static BYTE *g_stubs;
+static void cb_prof(const char *dll,const char *name,void **iat,void *ctx){
+    if(lstrcmpiA(dll,"USER32.dll") && lstrcmpiA(dll,"GDI32.dll") && lstrcmpiA(dll,"IMM32.dll")) return;
+    if(g_nslots>=MAXSLOT) return;
+    int i=g_nslots++; SLOT *s=&g_slots[i]; s->dll=dll; s->name=name; s->orig=s->target=*iat; s->iat=iat;
+    for(unsigned k=0;k<NHOOKS;k++) if(g_hooks[k].iat==iat) g_hooks[k].slot=i;
+    BYTE *p=g_stubs+i*16; p[0]=0x68; *(DWORD*)(p+1)=i; p[5]=0xE9; *(DWORD*)(p+6)=(DWORD)((BYTE*)prof_common-(p+10));
+    iat_write(iat,p);
+}
+static void apply_cfg(unsigned cfg){
+    g_cfg=cfg;
+    if(ime_has_pending) ime_flush();
+    for(unsigned i=0;i<NHOOKS;i++){ HOOK *h=&g_hooks[i]; if(!h->iat || !h->hook) continue;
+        int on=(h->flag&F_ALWAYS)? g_bench : (cfg&h->flag)!=0;
+        void *t=on?h->hook:h->orig;
+        if(h->slot>=0) g_slots[h->slot].target=t; else iat_write(h->iat,t);
+    }
+    car_valid=0; ime_has_applied=0; ime_last_hwnd=0; ime_last_imc=0;
+}
+
+/* bench state machine */
+typedef struct { const char *name; UINT msg; WPARAM wp; LPARAM lp; int steps; int prep; } SCEN;
+static SCEN g_scen[]={
+    {"PageDown key",  WM_KEYDOWN, VK_NEXT, 0x01510001, 30, 0},
+    {"wheel(-120)",   WM_MOUSEWHEEL, (WPARAM)(0xFF88<<16), 0, 40, 0},
+    {"vscroll line",  WM_VSCROLL, SB_LINEDOWN, 0, 40, 0},
+    {"Down key",      WM_KEYDOWN, VK_DOWN, 0x01500001, 50, 40},
+};
+#define NSCEN (sizeof g_scen/sizeof g_scen[0])
+static struct { const char *name; unsigned cfg; } g_cfgs[]={
+    {"0:none",0},{"1:text",F_TEXT},{"2:text+ime+caret+sinfo",F_IME|F_CARET|F_SINFO|F_TEXT},{"3:all+dbuf",F_IME|F_CARET|F_SINFO|F_TEXT|F_DBUF},{"4:none again",0},
+};
+#define NCFG (sizeof g_cfgs/sizeof g_cfgs[0])
+static int b_ticks,b_cfg,b_scen,b_step,b_state; static HWND b_view,b_main; static LONGLONG b_t0;
+
+static BOOL CALLBACK enum_main(HWND w,LPARAM lp){ DWORD pid; GetWindowThreadProcessId(w,&pid);
+    if(pid==GetCurrentProcessId() && IsWindowVisible(w) && !GetWindow(w,GW_OWNER)){ char c[64]; GetClassNameA(w,c,64); if(c[0]!='#'){ b_main=w; return FALSE; } } return TRUE; }
+
+static void reset_stats(void){ for(int i=0;i<g_nslots;i++){ g_slots[i].cnt=0; g_slots[i].incl=g_slots[i].excl=g_slots[i].mx=0; } }
+static void dump_stats(void){
+    LONGLONG wall=now()-b_t0, blocked=0; int dmax=0;
+    for(int i=0;i<g_nslots;i++){ SLOT *s=&g_slots[i];
+        if(!lstrcmpA(s->name,"GetMessageA")||!lstrcmpA(s->name,"WaitMessage")) blocked+=s->excl;
+        if(!lstrcmpA(s->name,"DispatchMessageA")) dmax=us(s->mx); }
+    SCEN *sc=&g_scen[b_scen]; int busy=us(wall-blocked);
+    logf("\r\n[cfg %s] %-14s steps=%d busy=%d us  => %d us/step   (wall %d ms, DispatchMessage max %d us, GDI objs %d, USER objs %d)\r\n",
+         g_cfgs[b_cfg].name,sc->name,sc->steps,busy,busy/sc->steps,us(wall)/1000,dmax,
+         (int)GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS),(int)GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS));
+    static char used[MAXSLOT]; for(int i=0;i<g_nslots;i++) used[i]=0;
+    for(int k=0;k<14;k++){ int best=-1; for(int i=0;i<g_nslots;i++){ SLOT *s=&g_slots[i];
+            if(used[i]||!s->cnt||!lstrcmpA(s->name,"GetMessageA")) continue; if(best<0||s->excl>g_slots[best].excl) best=i; }
+        if(best<0) break; used[best]=1; SLOT *s=&g_slots[best];
+        logf("    %-26s n=%-6u excl=%7d us  incl=%7d us  max=%6d us\r\n",s->name,s->cnt,us(s->excl),us(s->incl),us(s->mx)); }
+}
+static void post_step(SCEN *sc){
+    LPARAM lp=sc->lp;
+    if(sc->msg==WM_MOUSEWHEEL){ RECT r; GetWindowRect(b_view,&r); lp=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2); }
+    PostMessageA(b_view,sc->msg,sc->wp,lp);
+}
+static VOID CALLBACK bench_timer(HWND w,UINT m,UINT_PTR id,DWORD t){
+    b_ticks++;
+    if(b_state==0){
+        if(b_ticks<120) return;
+        EnumWindows(enum_main,0);
+        GUITHREADINFO g; g.cbSize=sizeof g; GetGUIThreadInfo(GetCurrentThreadId(),&g);
+        b_view=g.hwndFocus?g.hwndFocus:GetFocus();
+        char c[80]="",tt[200]=""; if(b_view) GetClassNameA(b_view,c,80); if(b_main) GetWindowTextA(b_main,tt,200);
+        RECT r={0}; if(b_view) GetClientRect(b_view,&r);
+        logf("main=%08x \"%s\" view=%08x class=%s client=%dx%d style=%08x foreground=%d\r\n",(unsigned)b_main,tt,(unsigned)b_view,c,r.right,r.bottom,
+             b_view?GetWindowLongA(b_view,GWL_STYLE):0, GetForegroundWindow()==b_main);
+        if(!b_view){ logs("no focused view; abort\r\n"); b_state=9; return; }
+        b_cfg=0; b_scen=0; b_step=-1; b_state=1; apply_cfg(g_cfgs[0].cfg); return;
+    }
+    if(b_state==1){
+        SCEN *sc=&g_scen[b_scen];
+        if(b_step<0){ /* prep */
+            if(b_step==-1){ for(int i=0;i<sc->prep;i++) post_step(sc); }
+            if(--b_step<-12){ b_step=0; reset_stats(); b_t0=now(); post_step(sc); b_step=1; }
+            return;
+        }
+        if(b_step<sc->steps){ post_step(sc); b_step++; return; }
+        dump_stats();
+        b_step=-1;
+        if(++b_scen>=(int)NSCEN){ b_scen=0; if(++b_cfg>=(int)NCFG){ b_state=9; return; } apply_cfg(g_cfgs[b_cfg].cfg); }
+        return;
+    }
+    if(b_state==9){
+        logs("\r\ndone\r\n"); CloseHandle(g_log); g_log=INVALID_HANDLE_VALUE; b_state=10;
+        KillTimer(NULL,id); if(b_main) PostMessageA(b_main,WM_CLOSE,0,0);
+    }
+}
+
+static void bench_init(void){
+    char p[MAX_PATH]; lstrcpyA(p,g_dir); lstrcatA(p,"StirlingFix_bench.log");
+    g_log=CreateFileA(p,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,0,0);
+    if(g_log==INVALID_HANDLE_VALUE){ GetTempPathA(MAX_PATH,p); lstrcatA(p,"StirlingFix_bench.log"); g_log=CreateFileA(p,GENERIC_WRITE,FILE_SHARE_READ,0,CREATE_ALWAYS,0,0); }
+    /* environment */
+    typedef LONG (WINAPI *RGV)(OSVERSIONINFOW*); OSVERSIONINFOW v; v.dwOSVersionInfoSize=sizeof v;
+    RGV rgv=(RGV)GetProcAddress(GetModuleHandleA("ntdll.dll"),"RtlGetVersion"); if(rgv) rgv(&v);
+    HDC dc=GetDC(0); int dpi=GetDeviceCaps(dc,LOGPIXELSX), bpp=GetDeviceCaps(dc,BITSPIXEL); ReleaseDC(0,dc);
+    logf("StirlingFix bench  Windows %d.%d.%d  dpi(virtual)=%d bpp=%d screen=%dx%d  hkl=%08x\r\n",v.dwMajorVersion,v.dwMinorVersion,v.dwBuildNumber,dpi,bpp,
+         GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN),(unsigned)GetKeyboardLayout(0));
+    /* which names are missing / uncovered in the real winspool */
+    int miss=0; for(int i=0;i<g_exp_count;i++) if(g_exp_tbl[i]==(void*)missing_stub){ if(!miss++) logs("missing in real winspool:"); logf(" %s",g_exp_names[i]); } if(miss) logs("\r\n");
+    { BYTE *b=(BYTE*)g_real; IMAGE_NT_HEADERS *nt=(IMAGE_NT_HEADERS*)(b+((IMAGE_DOS_HEADER*)b)->e_lfanew);
+      IMAGE_EXPORT_DIRECTORY *e=(IMAGE_EXPORT_DIRECTORY*)(b+nt->OptionalHeader.DataDirectory[0].VirtualAddress);
+      DWORD *nm=(DWORD*)(b+e->AddressOfNames); int unc=0;
+      logf("real winspool: base ord=%d funcs=%d names=%d\r\n",e->Base,e->NumberOfFunctions,e->NumberOfNames);
+      for(DWORD i=0;i<e->NumberOfNames;i++){ const char *n=(const char*)(b+nm[i]); int f=0;
+          for(int k=0;k<g_exp_count;k++) if(!lstrcmpA(n,g_exp_names[k])){ f=1; break; }
+          if(!f){ if(!unc++) logs("NOT covered by proxy:"); logf(" %s",n); } }
+      if(unc) logs("\r\n"); }
+    /* open a copy of the exe as the document */
+    char exe[MAX_PATH]; GetModuleFileNameA(0,exe,MAX_PATH);
+    GetTempPathA(MAX_PATH,g_benchfile); lstrcatA(g_benchfile,"StirlingFix_bench.bin"); CopyFileA(exe,g_benchfile,FALSE);
+    SetFileAttributesA(g_benchfile,FILE_ATTRIBUTE_NORMAL);
+    wsprintfA(g_cmd,"\"%s\" \"%s\"",exe,g_benchfile);
+    /* profiler stubs */
+    g_stubs=(BYTE*)VirtualAlloc(0,MAXSLOT*16,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE);
+    enum_imports(cb_prof,0);
+    logf("profiling %d imports\r\n",g_nslots);
+    SetTimer(NULL,0,10,bench_timer);
+}
+
+/* ------------------------------------------------------------ init */
+static int ini_int(const char *k,int d){ return (int)GetPrivateProfileIntA("StirlingFix",k,d,g_ini); }
+
+static void init(void){
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f); g_qpf=f.QuadPart;
+    g_mainTid=GetCurrentThreadId(); g_exe=GetModuleHandleA(0);
+    char sys[MAX_PATH]; GetSystemDirectoryA(sys,MAX_PATH-16); lstrcatA(sys,"\\winspool.drv");
+    g_real=LoadLibraryA(sys);
+    for(int i=0;i<g_exp_count;i++){ void *p=g_real?(void*)GetProcAddress(g_real,g_exp_names[i]):0; g_exp_tbl[i]=p?p:(void*)missing_stub; }
+    for(int i=0;i<g_ord_count;i++){ void *p=g_real?(void*)GetProcAddress(g_real,(LPCSTR)(ULONG_PTR)(g_ord_first+i)):0; g_ord_tbl[i]=p?p:(void*)missing_stub; }
+
+    GetModuleFileNameA(g_self,g_dir,MAX_PATH); { char *s=g_dir+lstrlenA(g_dir); while(s>g_dir && s[-1]!='\\') s--; *s=0; }
+    /* only act inside Stirling.exe */
+    char exe[MAX_PATH]; GetModuleFileNameA(0,exe,MAX_PATH); { char *s=exe+lstrlenA(exe); while(s>exe && s[-1]!='\\') s--; if(lstrcmpiA(s,"Stirling.exe")) return; }
+    lstrcpyA(g_ini,g_dir); lstrcatA(g_ini,"StirlingFix.ini");
+    if(!ini_int("Enable",1)) return;
+    enum_imports(cb_find,0);
+    g_imeDelay=ini_int("ImeDelayMs",120); g_atlas=ini_int("Atlas",1); g_coalMs=ini_int("CoalesceMs",33);
+    unsigned cfg=0;
+    if(ini_int("Ime",DEF_IME)) cfg|=F_IME;
+    if(ini_int("Caret",DEF_CARET)) cfg|=F_CARET;
+    if(ini_int("ScrollInfo",DEF_SINFO)) cfg|=F_SINFO;
+    if(ini_int("DoubleBuffer",DEF_DBUF)) cfg|=F_DBUF;
+    if(ini_int("Coalesce",DEF_COAL)) cfg|=F_COAL;
+    if(ini_int("Text",1)) cfg|=F_TEXT;
+    g_bench=ini_int("Bench",0);
+    if(g_bench) bench_init();
+    apply_cfg(cfg);
+}
+
+BOOL WINAPI DllMain(HINSTANCE h,DWORD r,LPVOID x){
+    if(r==DLL_PROCESS_ATTACH){ g_self=h; DisableThreadLibraryCalls(h); init(); }
+    return TRUE;
+}
